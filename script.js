@@ -1300,36 +1300,54 @@
     ).join('');
   }
 
+  function updateQuickGenderFilterButtons(activeVal) {
+    document.querySelectorAll('[data-gender-filter]').forEach((btn) => {
+      const gender = btn.getAttribute('data-gender-filter') || '';
+      const isSelected = activeVal && activeVal.toLowerCase() === gender.toLowerCase();
+      btn.className = isSelected ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm';
+    });
+  }
+
   function renderCategoryDropdowns() {
     const filterSelect = document.getElementById('filterCategorySelect');
     const formSelect = document.getElementById('promptCategory');
-
-    const categoryNames = allCategories.map((c) => c.name);
-    const promptCategoryNames = allPrompts
-      .map((p) => (p.categoryId || '').trim())
-      .filter(Boolean);
-    const effectiveCategories = [...new Set([...categoryNames, ...promptCategoryNames])];
+    const allowedCategories = ['Men', 'Women'];
 
     if (filterSelect) {
       const currentVal = filterSelect.value || 'ALL';
       filterSelect.innerHTML =
-        `<option value="ALL">All Categories</option>` +
-        effectiveCategories
+        `<option value="ALL">All (Men &amp; Women)</option>` +
+        allowedCategories
           .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
           .join('');
-      filterSelect.value = effectiveCategories.includes(currentVal) ? currentVal : 'ALL';
+      filterSelect.value = allowedCategories.includes(currentVal) ? currentVal : 'ALL';
+      updateQuickGenderFilterButtons(filterSelect.value);
     }
 
     if (formSelect) {
       const currentFormVal = formSelect.value;
-      const formOptions = effectiveCategories.length > 0 ? effectiveCategories : ['General'];
-      formSelect.innerHTML = formOptions
+      formSelect.innerHTML = allowedCategories
         .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
         .join('');
-      if (currentFormVal && formOptions.includes(currentFormVal)) {
+      if (currentFormVal && allowedCategories.includes(currentFormVal)) {
         formSelect.value = currentFormVal;
+      } else {
+        formSelect.value = 'Men';
       }
     }
+
+    document.querySelectorAll('[data-gender-filter]').forEach((btn) => {
+      if (btn.dataset.boundGenderFilter === '1') return;
+      btn.dataset.boundGenderFilter = '1';
+      btn.addEventListener('click', () => {
+        if (!filterSelect) return;
+        const targetGender = btn.getAttribute('data-gender-filter') || 'ALL';
+        filterSelect.value =
+          filterSelect.value.toLowerCase() === targetGender.toLowerCase() ? 'ALL' : targetGender;
+        updateQuickGenderFilterButtons(filterSelect.value);
+        renderPromptsTable();
+      });
+    });
   }
 
   function renderCollectionCheckboxes(selectedIds = []) {
@@ -1362,10 +1380,16 @@
       .toLowerCase();
     const categoryFilter = document.getElementById('filterCategorySelect')?.value || 'ALL';
     const sortMode = document.getElementById('sortPromptsSelect')?.value || 'newest';
+    updateQuickGenderFilterButtons(categoryFilter);
 
     const filtered = allPrompts.filter((p) => {
       const matchesCategory =
-        categoryFilter === 'ALL' || p.categoryId.toLowerCase() === categoryFilter.toLowerCase();
+        categoryFilter === 'ALL' ||
+        (p.categoryId || '').toLowerCase() === categoryFilter.toLowerCase() ||
+        (categoryFilter.toLowerCase() === 'men' &&
+          (p.tags || []).some((t) => ['men', 'man', 'male', 'boy'].includes(t.toLowerCase()))) ||
+        (categoryFilter.toLowerCase() === 'women' &&
+          (p.tags || []).some((t) => ['women', 'woman', 'female', 'girl'].includes(t.toLowerCase())));
       const matchesSearch =
         !searchQuery ||
         p.title.toLowerCase().includes(searchQuery) ||
@@ -1405,7 +1429,7 @@
         <tr>
           <td colspan="7" class="empty-state">
             <h3>No matching prompts found</h3>
-            <p>Add a new AI generation prompt or adjust your search and category filter criteria.</p>
+            <p>Add a new AI generation prompt or adjust your search and Men / Women filter criteria.</p>
           </td>
         </tr>
       `;
@@ -1435,7 +1459,7 @@
               <div class="cell-sub">${escapeHtml(p.description || p.promptText)}</div>
               <div class="tag-list" style="margin-top:4px;">${tagsHtml}</div>
             </td>
-            <td><span class="badge badge-blue">${escapeHtml(p.categoryId || 'General')}</span></td>
+            <td><span class="badge badge-blue">${escapeHtml(p.categoryId || 'Men')}</span></td>
             <td>${escapeHtml(p.aiModel)}</td>
             <td>${featuredBtn}</td>
             <td>
@@ -1562,18 +1586,8 @@
     if (prompt) {
       if (titleInput) titleInput.value = prompt.title;
       if (categorySelect) {
-        if (
-          ![...categorySelect.options].some((o) => o.value === prompt.categoryId) &&
-          prompt.categoryId
-        ) {
-          categorySelect.insertAdjacentHTML(
-            'beforeend',
-            `<option value="${escapeHtml(prompt.categoryId)}">${escapeHtml(
-              prompt.categoryId
-            )}</option>`
-          );
-        }
-        categorySelect.value = prompt.categoryId;
+        categorySelect.value =
+          (prompt.categoryId || '').toLowerCase() === 'women' ? 'Women' : 'Men';
       }
       if (modelSelect) modelSelect.value = prompt.aiModel;
       if (descInput) descInput.value = prompt.description;
@@ -1586,6 +1600,7 @@
       updatePromptImagePreviewBox(prompt.imageUrl);
     } else {
       if (titleInput) titleInput.value = '';
+      if (categorySelect) categorySelect.value = 'Men';
       if (descInput) descInput.value = '';
       if (textInput) textInput.value = '';
       if (urlInput) urlInput.value = '';
@@ -1601,7 +1616,8 @@
 
   function collectDraftPromptFromForm() {
     const title = (document.getElementById('promptTitle')?.value || '').trim();
-    const categoryId = (document.getElementById('promptCategory')?.value || 'Portrait').trim();
+    const rawCat = (document.getElementById('promptCategory')?.value || 'Men').trim();
+    const categoryId = rawCat.toLowerCase() === 'women' ? 'Women' : 'Men';
     const aiModel = (document.getElementById('promptAiModel')?.value || 'Midjourney v6.1').trim();
     const description = (document.getElementById('promptDescription')?.value || '').trim();
     const promptText = (document.getElementById('promptFullText')?.value || '').trim();
