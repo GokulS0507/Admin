@@ -44,7 +44,8 @@
   const LOCAL_STORAGE_KEYS = {
     SESSION: 'portraitlab_admin_session_v1',
     CREDENTIAL_HASH: 'portraitlab_admin_cred_hash_v1',
-    DB_MIRROR: 'portraitlab_admin_db_mirror_v1'
+    DB_MIRROR: 'portraitlab_admin_db_mirror_v2',
+    LEGACY_DB_MIRROR: 'portraitlab_admin_db_mirror_v1'
   };
 
   const AI_MODELS = [
@@ -54,45 +55,6 @@
     'Flux.1 Pro',
     'Stable Diffusion XL',
     'Ideogram 2.0'
-  ];
-
-  const DEFAULT_CATEGORIES = [
-    {
-      id: 'cat_portrait',
-      name: 'Portrait',
-      description: 'Studio, natural light, and close-up editorial portrait photography',
-      imageUrl: ''
-    },
-    {
-      id: 'cat_cinematic',
-      name: 'Cinematic',
-      description: 'Anamorphic widescreen frames, dramatic colour grading, and film grain',
-      imageUrl: ''
-    },
-    {
-      id: 'cat_nature_travel',
-      name: 'Nature & Travel',
-      description: 'Golden hour landscapes, environmental portraits, and outdoor adventure',
-      imageUrl: ''
-    },
-    {
-      id: 'cat_editorial',
-      name: 'Editorial',
-      description: 'High-contrast magazine spreads, studio key lighting, and creative styling',
-      imageUrl: ''
-    },
-    {
-      id: 'cat_studio',
-      name: 'Studio',
-      description: 'Controlled multi-point strobes, rim lighting, and seamless backdrops',
-      imageUrl: ''
-    },
-    {
-      id: 'cat_fashion',
-      name: 'Fashion',
-      description: 'Runway, lookbook, and avant-garde garment photography',
-      imageUrl: ''
-    }
   ];
 
   const VIEW_TITLES = {
@@ -247,6 +209,9 @@
      ========================================================================== */
 
   function loadLocalDbMirror() {
+    // Purge legacy mirror key that previously seeded default categories
+    safeStorageRemove(LOCAL_STORAGE_KEYS.LEGACY_DB_MIRROR);
+
     const raw = safeStorageGet(LOCAL_STORAGE_KEYS.DB_MIRROR);
     if (raw) {
       try {
@@ -260,21 +225,6 @@
       } catch (_) {
         // Ignore corrupted JSON
       }
-    }
-
-    // Seed default PortraitLab categories if none exist yet
-    if (allCategories.length === 0) {
-      const nowMs = Date.now();
-      allCategories = DEFAULT_CATEGORIES.map((c) => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        imageUrl: c.imageUrl,
-        promptCount: 0,
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs
-      }));
-      saveLocalDbMirror();
     }
   }
 
@@ -371,10 +321,48 @@
   }
 
   /**
-   * Compresses an image file into a lightweight Data URL using HTML5 Canvas
-   * when Firebase Storage is unreachable or blocked by local file:// CORS.
+   * Normalizes Google Drive, Dropbox, GitHub, and gs:// image URLs into direct image stream URLs.
    */
-  function compressImageToDataUrl(file, maxDimension = 720, quality = 0.82) {
+  function normalizeExternalImageUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    if (trimmed.toLowerCase().startsWith('data:image/')) return trimmed;
+
+    if (trimmed.toLowerCase().startsWith('gs://')) {
+      const withoutScheme = trimmed.slice(5);
+      const slashIdx = withoutScheme.indexOf('/');
+      if (slashIdx > 0 && slashIdx < withoutScheme.length - 1) {
+        const bucket = withoutScheme.slice(0, slashIdx);
+        const objPath = encodeURIComponent(withoutScheme.slice(slashIdx + 1));
+        return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${objPath}?alt=media`;
+      }
+    }
+
+    const driveMatch =
+      trimmed.match(/https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+      trimmed.match(/https?:\/\/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
+    if (driveMatch && driveMatch[1]) {
+      return `https://drive.google.com/uc?export=view&id=${driveMatch[1]}`;
+    }
+
+    if (trimmed.toLowerCase().includes('dropbox.com/')) {
+      return trimmed.replace('?dl=0', '?raw=1').replace('&dl=0', '&raw=1');
+    }
+
+    const ghMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+    if (ghMatch) {
+      return `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}`;
+    }
+
+    return trimmed;
+  }
+
+  /**
+   * Compresses an image file into a lightweight Data URL using HTML5 Canvas
+   * (guaranteed under 300 KB so Firestore documents never exceed the 1 MiB limit).
+   */
+  function compressImageToDataUrl(file, maxDimension = 680, quality = 0.78) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Failed to read selected image file.'));
@@ -384,23 +372,31 @@
         img.onerror = () => resolve(dataUrl);
         img.onload = () => {
           try {
-            let width = img.width || maxDimension;
-            let height = img.height || maxDimension;
-            if (width > maxDimension || height > maxDimension) {
-              if (width > height) {
-                height = Math.round((height * maxDimension) / width);
-                width = maxDimension;
-              } else {
-                width = Math.round((width * maxDimension) / height);
-                height = maxDimension;
+            const renderAt = (dim, qual) => {
+              let width = img.width || dim;
+              let height = img.height || dim;
+              if (width > dim || height > dim) {
+                if (width > height) {
+                  height = Math.round((height * dim) / width);
+                  width = dim;
+                } else {
+                  width = Math.round((width * dim) / height);
+                  height = dim;
+                }
               }
+              const canvas = document.createElement('canvas');
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, width, height);
+              return canvas.toDataURL('image/jpeg', qual);
+            };
+
+            let resultUrl = renderAt(maxDimension, quality);
+            if (resultUrl.length > 320000) {
+              resultUrl = renderAt(520, 0.68);
             }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
-            resolve(canvas.toDataURL('image/jpeg', quality));
+            resolve(resultUrl);
           } catch (_) {
             resolve(dataUrl);
           }
@@ -875,11 +871,9 @@
             };
           });
 
-          if (remotePrompts.length > 0 || !snapshot.metadata?.fromCache) {
-            allPrompts = remotePrompts;
-            saveLocalDbMirror();
-            refreshAllViews();
-          }
+          allPrompts = remotePrompts;
+          saveLocalDbMirror();
+          refreshAllViews();
         },
         () => {
           // Silently continue using local mirror if Firestore rules block or offline
@@ -905,14 +899,9 @@
             .filter((c) => c.name)
             .sort((a, b) => a.name.localeCompare(b.name));
 
-          if (remoteCategories.length > 0) {
-            allCategories = remoteCategories;
-            saveLocalDbMirror();
-            refreshAllViews();
-          } else if (allCategories.length > 0) {
-            // Seed default categories to Firestore if remote collection is empty
-            seedDefaultCategoriesToFirestore();
-          }
+          allCategories = remoteCategories;
+          saveLocalDbMirror();
+          refreshAllViews();
         },
         () => {}
       );
@@ -938,11 +927,9 @@
             .filter((col) => col.title)
             .sort((a, b) => a.displayOrder - b.displayOrder || b.createdAtMs - a.createdAtMs);
 
-          if (remoteCollections.length > 0 || !snapshot.metadata?.fromCache) {
-            allCollections = remoteCollections;
-            saveLocalDbMirror();
-            refreshAllViews();
-          }
+          allCollections = remoteCollections;
+          saveLocalDbMirror();
+          refreshAllViews();
         },
         () => {}
       );
@@ -966,33 +953,6 @@
     } catch (_) {
       // Continue with local mirror
     }
-  }
-
-  async function seedDefaultCategoriesToFirestore() {
-    if (!isFirebaseAvailable || !db) return;
-    try {
-      const batch = db.batch();
-      allCategories.forEach((c) => {
-        const ref = db.collection(COLLECTIONS.CATEGORIES).doc(c.id);
-        batch.set(
-          ref,
-          {
-            id: c.id,
-            categoryId: c.id,
-            name: c.name,
-            categoryName: c.name,
-            description: c.description,
-            thumbnailUrl: c.imageUrl || '',
-            imageUrl: c.imageUrl || '',
-            promptCount: getLivePromptCountForCategory(c),
-            createdAt: c.createdAtMs || Date.now(),
-            updatedAt: c.updatedAtMs || Date.now()
-          },
-          { merge: true }
-        );
-      });
-      await withTimeout(batch.commit(), 3000);
-    } catch (_) {}
   }
 
   /* ==========================================================================
@@ -1345,8 +1305,10 @@
     const formSelect = document.getElementById('promptCategory');
 
     const categoryNames = allCategories.map((c) => c.name);
-    const defaultFallbacks = DEFAULT_CATEGORIES.map((c) => c.name);
-    const effectiveCategories = categoryNames.length > 0 ? categoryNames : defaultFallbacks;
+    const promptCategoryNames = allPrompts
+      .map((p) => (p.categoryId || '').trim())
+      .filter(Boolean);
+    const effectiveCategories = [...new Set([...categoryNames, ...promptCategoryNames])];
 
     if (filterSelect) {
       const currentVal = filterSelect.value || 'ALL';
@@ -1360,10 +1322,11 @@
 
     if (formSelect) {
       const currentFormVal = formSelect.value;
-      formSelect.innerHTML = effectiveCategories
+      const formOptions = effectiveCategories.length > 0 ? effectiveCategories : ['General'];
+      formSelect.innerHTML = formOptions
         .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
         .join('');
-      if (currentFormVal && effectiveCategories.includes(currentFormVal)) {
+      if (currentFormVal && formOptions.includes(currentFormVal)) {
         formSelect.value = currentFormVal;
       }
     }
@@ -1734,7 +1697,10 @@
     }
 
     try {
-      let finalImageUrl = (document.getElementById('promptImageUrl')?.value || '').trim();
+      const rawTypedUrl = normalizeExternalImageUrl(
+        (document.getElementById('promptImageUrl')?.value || '').trim()
+      );
+      let finalImageUrl = rawTypedUrl || (existing?.imageUrl || '');
 
       if (selectedPromptFile) {
         if (progressBar && progressFill) {
@@ -1816,6 +1782,7 @@
       // Sync to Cloud Firestore in background with timeout protection
       if (isFirebaseAvailable && db) {
         try {
+          const isDataUri = finalImageUrl.toLowerCase().startsWith('data:image/');
           const payload = {
             id: promptId,
             promptId: promptId,
@@ -1828,7 +1795,7 @@
             aiModel: draft.aiModel,
             model: draft.aiModel,
             imageUrl: finalImageUrl,
-            previewImageUrl: finalImageUrl,
+            previewImageUrl: isDataUri ? '' : finalImageUrl,
             featured: draft.featured,
             isFeatured: draft.featured,
             featuredOrder: Math.max(0, draft.featuredOrder),
@@ -2232,6 +2199,7 @@
 
       if (isFirebaseAvailable && db) {
         try {
+          const isDataUri = imageUrl.toLowerCase().startsWith('data:image/');
           const batch = db.batch();
           batch.set(db.collection(COLLECTIONS.CATEGORIES).doc(categoryId), {
             id: categoryId,
@@ -2239,7 +2207,7 @@
             name: name,
             categoryName: name,
             description: description,
-            thumbnailUrl: imageUrl,
+            thumbnailUrl: isDataUri ? '' : imageUrl,
             imageUrl: imageUrl,
             promptCount: livePromptCount,
             createdAt: createdAtMs,
