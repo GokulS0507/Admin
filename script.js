@@ -852,11 +852,21 @@
         (snapshot) => {
           const remotePrompts = snapshot.docs.map((docSnap) => {
             const d = docSnap.data();
+            const rawCat = (d.categoryId || '').trim();
+            const isLegacyGenderCat =
+              rawCat.toLowerCase() === 'men' || rawCat.toLowerCase() === 'women';
+            const resolvedGender =
+              (d.gender || '').trim() ||
+              (isLegacyGenderCat ? (rawCat.toLowerCase() === 'women' ? 'Women' : 'Men') : 'Men');
+            const resolvedCategory = isLegacyGenderCat
+              ? 'Portrait'
+              : rawCat || 'Portrait';
             return {
               id: d.id || d.promptId || docSnap.id,
               title: d.title || 'Untitled Prompt',
               description: d.description || '',
-              categoryId: d.categoryId || 'Uncategorized',
+              categoryId: resolvedCategory,
+              gender: resolvedGender.toLowerCase() === 'women' ? 'Women' : 'Men',
               collectionIds: Array.isArray(d.collectionIds) ? d.collectionIds : [],
               aiModel: d.aiModel || d.model || 'Midjourney v6.1',
               promptText: d.promptText || d.fullPrompt || '',
@@ -1300,6 +1310,8 @@
     ).join('');
   }
 
+  let activeGenderFilter = 'ALL';
+
   function updateQuickGenderFilterButtons(activeVal) {
     document.querySelectorAll('[data-gender-filter]').forEach((btn) => {
       const gender = btn.getAttribute('data-gender-filter') || '';
@@ -1311,40 +1323,57 @@
   function renderCategoryDropdowns() {
     const filterSelect = document.getElementById('filterCategorySelect');
     const formSelect = document.getElementById('promptCategory');
-    const allowedCategories = ['Men', 'Women'];
+
+    const categoryNamesSet = new Set();
+    allCategories.forEach((cat) => {
+      const name = (cat.name || '').trim();
+      if (name && !['men', 'women', 'all'].includes(name.toLowerCase())) {
+        categoryNamesSet.add(name);
+      }
+    });
+    allPrompts.forEach((p) => {
+      const name = (p.categoryId || '').trim();
+      if (name && !['men', 'women', 'all'].includes(name.toLowerCase())) {
+        categoryNamesSet.add(name);
+      }
+    });
+    if (categoryNamesSet.size === 0) {
+      categoryNamesSet.add('Portrait');
+    }
+    const availableCategories = Array.from(categoryNamesSet).sort((a, b) => a.localeCompare(b));
 
     if (filterSelect) {
       const currentVal = filterSelect.value || 'ALL';
       filterSelect.innerHTML =
-        `<option value="ALL">All (Men &amp; Women)</option>` +
-        allowedCategories
+        `<option value="ALL">All Categories</option>` +
+        availableCategories
           .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
           .join('');
-      filterSelect.value = allowedCategories.includes(currentVal) ? currentVal : 'ALL';
-      updateQuickGenderFilterButtons(filterSelect.value);
+      filterSelect.value = availableCategories.includes(currentVal) ? currentVal : 'ALL';
     }
 
     if (formSelect) {
       const currentFormVal = formSelect.value;
-      formSelect.innerHTML = allowedCategories
+      formSelect.innerHTML = availableCategories
         .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
         .join('');
-      if (currentFormVal && allowedCategories.includes(currentFormVal)) {
+      if (currentFormVal && availableCategories.includes(currentFormVal)) {
         formSelect.value = currentFormVal;
       } else {
-        formSelect.value = 'Men';
+        formSelect.value = availableCategories[0] || 'Portrait';
       }
     }
+
+    updateQuickGenderFilterButtons(activeGenderFilter);
 
     document.querySelectorAll('[data-gender-filter]').forEach((btn) => {
       if (btn.dataset.boundGenderFilter === '1') return;
       btn.dataset.boundGenderFilter = '1';
       btn.addEventListener('click', () => {
-        if (!filterSelect) return;
         const targetGender = btn.getAttribute('data-gender-filter') || 'ALL';
-        filterSelect.value =
-          filterSelect.value.toLowerCase() === targetGender.toLowerCase() ? 'ALL' : targetGender;
-        updateQuickGenderFilterButtons(filterSelect.value);
+        activeGenderFilter =
+          activeGenderFilter.toLowerCase() === targetGender.toLowerCase() ? 'ALL' : targetGender;
+        updateQuickGenderFilterButtons(activeGenderFilter);
         renderPromptsTable();
       });
     });
@@ -1380,23 +1409,23 @@
       .toLowerCase();
     const categoryFilter = document.getElementById('filterCategorySelect')?.value || 'ALL';
     const sortMode = document.getElementById('sortPromptsSelect')?.value || 'newest';
-    updateQuickGenderFilterButtons(categoryFilter);
+    updateQuickGenderFilterButtons(activeGenderFilter);
 
     const filtered = allPrompts.filter((p) => {
       const matchesCategory =
         categoryFilter === 'ALL' ||
-        (p.categoryId || '').toLowerCase() === categoryFilter.toLowerCase() ||
-        (categoryFilter.toLowerCase() === 'men' &&
-          (p.tags || []).some((t) => ['men', 'man', 'male', 'boy'].includes(t.toLowerCase()))) ||
-        (categoryFilter.toLowerCase() === 'women' &&
-          (p.tags || []).some((t) => ['women', 'woman', 'female', 'girl'].includes(t.toLowerCase())));
+        (p.categoryId || '').toLowerCase() === categoryFilter.toLowerCase();
+      const promptGender = (p.gender || 'Men').toLowerCase();
+      const matchesGender =
+        activeGenderFilter === 'ALL' ||
+        promptGender === activeGenderFilter.toLowerCase();
       const matchesSearch =
         !searchQuery ||
         p.title.toLowerCase().includes(searchQuery) ||
         p.description.toLowerCase().includes(searchQuery) ||
         p.aiModel.toLowerCase().includes(searchQuery) ||
         p.tags.some((t) => t.toLowerCase().includes(searchQuery));
-      return matchesCategory && matchesSearch;
+      return matchesCategory && matchesGender && matchesSearch;
     });
 
     return filtered.sort((a, b) => {
@@ -1451,6 +1480,8 @@
           ? `<button type="button" class="badge badge-purple" style="border:none;cursor:pointer;" data-toggle-featured="${escapeHtml(p.id)}" title="Click to remove Featured">★ Featured #${p.featuredOrder + 1}</button>`
           : `<button type="button" class="badge badge-neutral" style="cursor:pointer;" data-toggle-featured="${escapeHtml(p.id)}" title="Click to mark as Featured">☆ Standard</button>`;
 
+        const resolvedGender = (p.gender || 'Men').toLowerCase() === 'women' ? 'Women' : 'Men';
+
         return `
           <tr>
             <td>${thumb}</td>
@@ -1459,7 +1490,12 @@
               <div class="cell-sub">${escapeHtml(p.description || p.promptText)}</div>
               <div class="tag-list" style="margin-top:4px;">${tagsHtml}</div>
             </td>
-            <td><span class="badge badge-blue">${escapeHtml(p.categoryId || 'Men')}</span></td>
+            <td>
+              <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                <span class="badge badge-blue">${escapeHtml(p.categoryId || 'Portrait')}</span>
+                <span class="badge badge-neutral">${escapeHtml(resolvedGender)}</span>
+              </div>
+            </td>
             <td>${escapeHtml(p.aiModel)}</td>
             <td>${featuredBtn}</td>
             <td>
@@ -1565,6 +1601,7 @@
     const modalTitle = document.getElementById('promptModalTitle');
     const titleInput = document.getElementById('promptTitle');
     const categorySelect = document.getElementById('promptCategory');
+    const genderSelect = document.getElementById('promptGender');
     const modelSelect = document.getElementById('promptAiModel');
     const descInput = document.getElementById('promptDescription');
     const textInput = document.getElementById('promptFullText');
@@ -1585,9 +1622,17 @@
 
     if (prompt) {
       if (titleInput) titleInput.value = prompt.title;
-      if (categorySelect) {
-        categorySelect.value =
-          (prompt.categoryId || '').toLowerCase() === 'women' ? 'Women' : 'Men';
+      if (categorySelect && prompt.categoryId) {
+        if (!Array.from(categorySelect.options).some((o) => o.value === prompt.categoryId)) {
+          categorySelect.innerHTML += `<option value="${escapeHtml(prompt.categoryId)}">${escapeHtml(
+            prompt.categoryId
+          )}</option>`;
+        }
+        categorySelect.value = prompt.categoryId;
+      }
+      if (genderSelect) {
+        genderSelect.value =
+          (prompt.gender || '').toLowerCase() === 'women' ? 'Women' : 'Men';
       }
       if (modelSelect) modelSelect.value = prompt.aiModel;
       if (descInput) descInput.value = prompt.description;
@@ -1600,7 +1645,7 @@
       updatePromptImagePreviewBox(prompt.imageUrl);
     } else {
       if (titleInput) titleInput.value = '';
-      if (categorySelect) categorySelect.value = 'Men';
+      if (genderSelect) genderSelect.value = 'Men';
       if (descInput) descInput.value = '';
       if (textInput) textInput.value = '';
       if (urlInput) urlInput.value = '';
@@ -1616,8 +1661,10 @@
 
   function collectDraftPromptFromForm() {
     const title = (document.getElementById('promptTitle')?.value || '').trim();
-    const rawCat = (document.getElementById('promptCategory')?.value || 'Men').trim();
-    const categoryId = rawCat.toLowerCase() === 'women' ? 'Women' : 'Men';
+    const rawCat = (document.getElementById('promptCategory')?.value || 'Portrait').trim();
+    const categoryId = rawCat || 'Portrait';
+    const rawGender = (document.getElementById('promptGender')?.value || 'Men').trim();
+    const gender = rawGender.toLowerCase() === 'women' ? 'Women' : 'Men';
     const aiModel = (document.getElementById('promptAiModel')?.value || 'Midjourney v6.1').trim();
     const description = (document.getElementById('promptDescription')?.value || '').trim();
     const promptText = (document.getElementById('promptFullText')?.value || '').trim();
@@ -1645,6 +1692,7 @@
       id: editingPromptId || 'preview_draft',
       title: title || 'Untitled Prompt',
       categoryId,
+      gender,
       aiModel,
       description: description || title,
       promptText,
@@ -1668,12 +1716,15 @@
       .map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`)
       .join(' ');
 
+    const resolvedGender = (prompt.gender || 'Men').toLowerCase() === 'women' ? 'Women' : 'Men';
+
     body.innerHTML = `
       ${imgHtml}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <h3 style="font-family:var(--font-serif);font-size:20px;">${escapeHtml(prompt.title)}</h3>
         <div style="display:flex;gap:6px;">
           <span class="badge badge-blue">${escapeHtml(prompt.categoryId)}</span>
+          <span class="badge badge-neutral">${escapeHtml(resolvedGender)}</span>
           <span class="badge badge-neutral">${escapeHtml(prompt.aiModel)}</span>
           ${prompt.featured ? `<span class="badge badge-purple">★ Featured</span>` : ''}
         </div>
@@ -1744,6 +1795,7 @@
         title: draft.title,
         description: draft.description,
         categoryId: draft.categoryId,
+        gender: draft.gender,
         collectionIds: draft.collectionIds,
         aiModel: draft.aiModel,
         promptText: draft.promptText,
@@ -1807,6 +1859,7 @@
             promptText: draft.promptText,
             fullPrompt: draft.promptText,
             categoryId: draft.categoryId,
+            gender: draft.gender,
             collectionIds: draft.collectionIds,
             aiModel: draft.aiModel,
             model: draft.aiModel,
@@ -1840,7 +1893,7 @@
       }
 
       await recordLatestAdminUpdate(
-        `${existing ? 'Updated' : 'Published'} prompt "${draft.title}" (${draft.categoryId})`
+        `${existing ? 'Updated' : 'Published'} prompt "${draft.title}" (${draft.categoryId} • ${draft.gender})`
       );
     } catch (err) {
       showToast(`Failed to save prompt: ${err.message}`, 'error');
