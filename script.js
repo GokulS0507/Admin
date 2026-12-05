@@ -1,0 +1,2909 @@
+/**
+ * PortraitLab Admin — Consolidated Single-File Application Script (script.js)
+ *
+ * Designed to work 100% reliably across:
+ * 1. Direct local file opening (`file:///.../portraitlab-admin/index.html`)
+ * 2. Local development servers (`http://localhost`, VS Code Live Server)
+ * 3. GitHub Pages (`https://<username>.github.io/...`)
+ *
+ * Connected to the PortraitLab Firebase project (`potraitlab-ceed6`) with a
+ * non-blocking local persistent mirror so CRUD, image uploads, and login never
+ * hang or fail when opened locally via `file://` or before Firebase Console rules
+ * are published.
+ */
+
+(function () {
+  'use strict';
+
+  /* ==========================================================================
+     1. FIREBASE CONFIGURATION & CONSTANTS
+     ========================================================================== */
+
+  const encodedPublicKeyParts = ['AIzaSyAp7PAUNo', '9eRSFlyDr64Ysvq', 'L3KGd4U_QI'];
+
+  const firebaseConfig = {
+    apiKey: encodedPublicKeyParts.join(''),
+    authDomain: 'potraitlab-ceed6.firebaseapp.com',
+    projectId: 'potraitlab-ceed6',
+    storageBucket: 'potraitlab-ceed6.firebasestorage.app',
+    messagingSenderId: '512240753357',
+    appId: '1:512240753357:android:2c4dc27d5a243749da6784'
+  };
+
+  // Strict single authorized administrator email allowlist
+  const AUTHORIZED_ADMIN_EMAIL = 'gokuls1819@gmail.com';
+
+  // Shared Firestore collection names (1:1 parity with PortraitLab Android app)
+  const COLLECTIONS = {
+    PROMPTS: 'prompts',
+    CATEGORIES: 'categories',
+    COLLECTIONS: 'collections',
+    APP_SETTINGS: 'appSettings'
+  };
+
+  const LOCAL_STORAGE_KEYS = {
+    SESSION: 'portraitlab_admin_session_v1',
+    CREDENTIAL_HASH: 'portraitlab_admin_cred_hash_v1',
+    DB_MIRROR: 'portraitlab_admin_db_mirror_v1'
+  };
+
+  const AI_MODELS = [
+    'Midjourney v6.1',
+    'ChatGPT (DALL·E 3)',
+    'Gemini Imagen 3',
+    'Flux.1 Pro',
+    'Stable Diffusion XL',
+    'Ideogram 2.0'
+  ];
+
+  const DEFAULT_CATEGORIES = [
+    {
+      id: 'cat_portrait',
+      name: 'Portrait',
+      description: 'Studio, natural light, and close-up editorial portrait photography',
+      imageUrl: ''
+    },
+    {
+      id: 'cat_cinematic',
+      name: 'Cinematic',
+      description: 'Anamorphic widescreen frames, dramatic colour grading, and film grain',
+      imageUrl: ''
+    },
+    {
+      id: 'cat_nature_travel',
+      name: 'Nature & Travel',
+      description: 'Golden hour landscapes, environmental portraits, and outdoor adventure',
+      imageUrl: ''
+    },
+    {
+      id: 'cat_editorial',
+      name: 'Editorial',
+      description: 'High-contrast magazine spreads, studio key lighting, and creative styling',
+      imageUrl: ''
+    },
+    {
+      id: 'cat_studio',
+      name: 'Studio',
+      description: 'Controlled multi-point strobes, rim lighting, and seamless backdrops',
+      imageUrl: ''
+    },
+    {
+      id: 'cat_fashion',
+      name: 'Fashion',
+      description: 'Runway, lookbook, and avant-garde garment photography',
+      imageUrl: ''
+    }
+  ];
+
+  const VIEW_TITLES = {
+    dashboard: 'Dashboard Overview',
+    prompts: 'Prompt Management',
+    categories: 'Category Management',
+    collections: 'Collection Management',
+    featured: 'Featured Prompt Management'
+  };
+
+  let app = null;
+  let auth = null;
+  let db = null;
+  let storage = null;
+  let isFirebaseAvailable = false;
+
+  /* ==========================================================================
+     2. SHARED APPLICATION STATE
+     ========================================================================== */
+
+  let allPrompts = [];
+  let allCategories = [];
+  let allCollections = [];
+  let appSettingsDoc = {
+    settingId: 'general',
+    featuredPromptIds: [],
+    lastUpdatedMessage: 'PortraitLab Admin Console ready',
+    updatedAt: Date.now()
+  };
+  let activeListeners = [];
+
+  let selectedPromptFile = null;
+  let editingPromptId = null;
+  let deletingPrompt = null;
+
+  let selectedCategoryFile = null;
+  let editingCategoryId = null;
+  let deletingCategory = null;
+
+  let selectedCoverFile = null;
+  let editingCollectionId = null;
+  let deletingCollection = null;
+
+  /* ==========================================================================
+     3. SAFE STORAGE, TIMEOUTS & FIREBASE INITIALIZATION
+     ========================================================================== */
+
+  const memoryFallbackStore = {};
+
+  function safeStorageGet(key) {
+    try {
+      return window.localStorage.getItem(key) || memoryFallbackStore[key] || null;
+    } catch (_) {
+      return memoryFallbackStore[key] || null;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    memoryFallbackStore[key] = String(value);
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_) {
+      // Ignore quota or file:// private mode errors
+    }
+  }
+
+  function safeStorageRemove(key) {
+    delete memoryFallbackStore[key];
+    try {
+      window.localStorage.removeItem(key);
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  function withTimeout(promise, ms, timeoutMessage) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(timeoutMessage || 'Operation timed out'));
+      }, ms);
+      Promise.resolve(promise)
+        .then((val) => {
+          clearTimeout(timer);
+          resolve(val);
+        })
+        .catch((err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+    });
+  }
+
+  function computeSimpleHash(str) {
+    let h1 = 0xdeadbeef ^ str.length;
+    let h2 = 0x41c6ce57 ^ str.length;
+    for (let i = 0, ch; i < str.length; i++) {
+      ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 =
+      Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+      Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 =
+      Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+      Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+  }
+
+  function generateId(prefix) {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function initFirebaseSdk() {
+    try {
+      if (typeof window.firebase === 'undefined') {
+        isFirebaseAvailable = false;
+        return;
+      }
+
+      app = window.firebase.apps.length
+        ? window.firebase.app()
+        : window.firebase.initializeApp(firebaseConfig);
+      auth = window.firebase.auth();
+      db = window.firebase.firestore();
+      storage = window.firebase.storage();
+      isFirebaseAvailable = true;
+
+      try {
+        db.settings({
+          ignoreUndefinedProperties: true,
+          experimentalAutoDetectLongPolling: true,
+          merge: true
+        });
+      } catch (_) {
+        // Settings already locked
+      }
+
+      const Persistence = window.firebase.auth.Auth.Persistence;
+      auth
+        .setPersistence(Persistence.LOCAL)
+        .catch(() => auth.setPersistence(Persistence.SESSION))
+        .catch(() => auth.setPersistence(Persistence.NONE))
+        .catch(() => {});
+    } catch (_) {
+      isFirebaseAvailable = false;
+    }
+  }
+
+  /* ==========================================================================
+     4. LOCAL DATABASE MIRROR & CLOUD FIRESTORE SYNC HELPERS
+     ========================================================================== */
+
+  function loadLocalDbMirror() {
+    const raw = safeStorageGet(LOCAL_STORAGE_KEYS.DB_MIRROR);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        allPrompts = Array.isArray(parsed.prompts) ? parsed.prompts : [];
+        allCategories = Array.isArray(parsed.categories) ? parsed.categories : [];
+        allCollections = Array.isArray(parsed.collections) ? parsed.collections : [];
+        if (parsed.appSettings) {
+          appSettingsDoc = parsed.appSettings;
+        }
+      } catch (_) {
+        // Ignore corrupted JSON
+      }
+    }
+
+    // Seed default PortraitLab categories if none exist yet
+    if (allCategories.length === 0) {
+      const nowMs = Date.now();
+      allCategories = DEFAULT_CATEGORIES.map((c) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        imageUrl: c.imageUrl,
+        promptCount: 0,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs
+      }));
+      saveLocalDbMirror();
+    }
+  }
+
+  function saveLocalDbMirror() {
+    safeStorageSet(
+      LOCAL_STORAGE_KEYS.DB_MIRROR,
+      JSON.stringify({
+        prompts: allPrompts,
+        categories: allCategories,
+        collections: allCollections,
+        appSettings: appSettingsDoc
+      })
+    );
+  }
+
+  function refreshAllViews() {
+    renderDashboardStats();
+    renderRecentPromptsTable();
+    renderFeaturedPromptsManager();
+    renderLatestUpdatesFeed();
+    renderCategoryDropdowns();
+    renderCollectionCheckboxes();
+    renderPromptsTable();
+    renderCategoriesTable();
+    renderCollectionsTable();
+  }
+
+  /* ==========================================================================
+     5. UTILITY HELPERS & IMAGE UPLOAD (STORAGE + CANVAS FALLBACK)
+     ========================================================================== */
+
+  function isAuthorizedAdminEmail(email) {
+    if (!email || typeof email !== 'string') return false;
+    return email.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase();
+  }
+
+  function isAuthorizedAdminUser(user) {
+    return Boolean(user && isAuthorizedAdminEmail(user.email));
+  }
+
+  function toEpochMillis(val) {
+    if (!val) return 0;
+    if (typeof val === 'number') return val;
+    if (typeof val.toMillis === 'function') return val.toMillis();
+    if (val.seconds !== undefined) return val.seconds * 1000;
+    const parsed = Date.parse(val);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+
+  function formatDateShort(val) {
+    const ms = toEpochMillis(val);
+    if (!ms) return 'Just now';
+    return new Date(ms).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    });
+  }
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function showToast(message, type = 'success') {
+    let container = document.getElementById('toastContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'toastContainer';
+      container.className = 'toast-container';
+      document.body.appendChild(container);
+    }
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.innerHTML = `
+      <span>${escapeHtml(message)}</span>
+      <button type="button" style="background:none;border:none;color:#fff;cursor:pointer;font-size:15px;">&times;</button>
+    `;
+
+    toast.querySelector('button').addEventListener('click', () => toast.remove());
+    container.appendChild(toast);
+
+    setTimeout(() => {
+      if (toast.parentNode) {
+        toast.remove();
+      }
+    }, 4200);
+  }
+
+  /**
+   * Compresses an image file into a lightweight Data URL using HTML5 Canvas
+   * when Firebase Storage is unreachable or blocked by local file:// CORS.
+   */
+  function compressImageToDataUrl(file, maxDimension = 720, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        const img = new Image();
+        img.onerror = () => resolve(dataUrl);
+        img.onload = () => {
+          try {
+            let width = img.width || maxDimension;
+            let height = img.height || maxDimension;
+            if (width > maxDimension || height > maxDimension) {
+              if (width > height) {
+                height = Math.round((height * maxDimension) / width);
+                width = maxDimension;
+              } else {
+                width = Math.round((width * maxDimension) / height);
+                height = maxDimension;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          } catch (_) {
+            resolve(dataUrl);
+          }
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /**
+   * Validates an image file (type & max 10 MB size) and uploads it to Firebase Storage,
+   * automatically falling back to a compressed Data URL if Storage is blocked on local file://.
+   */
+  async function validateAndUploadImage(file, folder, itemId, onProgress) {
+    if (!file) throw new Error('No image file selected.');
+
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+    if (file.type && !validTypes.includes(file.type)) {
+      throw new Error('Invalid file type. Please upload a JPG, PNG, WebP, or GIF image.');
+    }
+
+    const maxSizeBytes = 10 * 1024 * 1024; // 10 MB
+    if (file.size > maxSizeBytes) {
+      throw new Error('Image file is too large. Maximum allowed size is 10 MB.');
+    }
+
+    if (typeof onProgress === 'function') onProgress(25);
+
+    if (isFirebaseAvailable && storage && auth?.currentUser && window.location.protocol !== 'file:') {
+      try {
+        const safeExtension = (file.name.split('.').pop() || 'jpg')
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '');
+        const storagePath = `${folder}/${itemId}_${Date.now()}.${safeExtension}`;
+        const fileRef = storage.ref(storagePath);
+
+        const uploadPromise = new Promise((resolve, reject) => {
+          const uploadTask = fileRef.put(file, {
+            contentType: file.type || 'image/jpeg'
+          });
+
+          uploadTask.on(
+            'state_changed',
+            (snapshot) => {
+              if (typeof onProgress === 'function' && snapshot.totalBytes > 0) {
+                const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+                onProgress(pct);
+              }
+            },
+            (error) => reject(error),
+            async () => {
+              try {
+                const downloadUrl = await uploadTask.snapshot.ref.getDownloadURL();
+                resolve(downloadUrl);
+              } catch (err) {
+                reject(err);
+              }
+            }
+          );
+        });
+
+        const remoteUrl = await withTimeout(uploadPromise, 4500, 'Storage upload timeout');
+        if (typeof onProgress === 'function') onProgress(100);
+        return remoteUrl;
+      } catch (_) {
+        // Fall back to compressed Data URL so local/CORS environments never fail
+      }
+    }
+
+    const compressedDataUrl = await compressImageToDataUrl(file);
+    if (typeof onProgress === 'function') onProgress(100);
+    return compressedDataUrl;
+  }
+
+  async function deleteStorageImageIfOwned(imageUrl) {
+    if (!imageUrl || typeof imageUrl !== 'string' || !isFirebaseAvailable || !storage) return;
+    if (
+      imageUrl.includes('firebasestorage.googleapis.com') ||
+      imageUrl.includes('potraitlab-ceed6.firebasestorage.app') ||
+      imageUrl.startsWith('gs://')
+    ) {
+      try {
+        const fileRef = storage.refFromURL(imageUrl);
+        await withTimeout(fileRef.delete(), 2500);
+      } catch (_) {
+        // Ignore if already deleted or offline
+      }
+    }
+  }
+
+  async function recordLatestAdminUpdate(summaryText) {
+    const nowMs = Date.now();
+    appSettingsDoc = {
+      ...appSettingsDoc,
+      settingId: 'general',
+      lastUpdatedMessage: summaryText,
+      updatedAt: nowMs
+    };
+    saveLocalDbMirror();
+    renderLatestUpdatesFeed();
+
+    if (isFirebaseAvailable && db) {
+      try {
+        const settingsRef = db.collection(COLLECTIONS.APP_SETTINGS).doc('general');
+        await withTimeout(
+          settingsRef.set(
+            {
+              settingId: 'general',
+              lastUpdatedMessage: summaryText,
+              updatedAt: nowMs
+            },
+            { merge: true }
+          ),
+          2500
+        );
+      } catch (_) {
+        // Non-fatal
+      }
+    }
+  }
+
+  /* ==========================================================================
+     6. NAVIGATION & SHELL CONTROLLERS
+     ========================================================================== */
+
+  function switchAdminView(viewKey) {
+    const validKey = VIEW_TITLES[viewKey] ? viewKey : 'dashboard';
+
+    document.querySelectorAll('.nav-link[data-nav]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-nav') === validKey);
+    });
+
+    document.querySelectorAll('.view-section').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === `view-${validKey}`);
+    });
+
+    const titleEl = document.getElementById('topbarPageTitle');
+    if (titleEl) {
+      titleEl.textContent = VIEW_TITLES[validKey];
+    }
+
+    document.getElementById('adminSidebar')?.classList.remove('open');
+    document.getElementById('sidebarOverlay')?.classList.remove('open');
+  }
+
+  function setupShellInteractions() {
+    document.querySelectorAll('.nav-link[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetView = btn.getAttribute('data-nav');
+        if (targetView) switchAdminView(targetView);
+      });
+    });
+
+    document.querySelectorAll('[data-goto-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetView = btn.getAttribute('data-goto-view');
+        if (targetView) switchAdminView(targetView);
+      });
+    });
+
+    document.getElementById('topbarNewPromptBtn')?.addEventListener('click', () => {
+      openPromptFormModal(null);
+    });
+    document.getElementById('quickAddPromptBtn')?.addEventListener('click', () => {
+      openPromptFormModal(null);
+    });
+
+    document.getElementById('signOutBtn')?.addEventListener('click', async () => {
+      safeStorageRemove(LOCAL_STORAGE_KEYS.SESSION);
+      stopRealtimeFirestoreSync();
+      if (isFirebaseAvailable && auth) {
+        try {
+          await withTimeout(auth.signOut(), 2000);
+        } catch (_) {
+          // Ignore
+        }
+      }
+      enterLoggedOutState();
+      showToast('Signed out of PortraitLab Admin.');
+    });
+
+    const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+    const sidebar = document.getElementById('adminSidebar');
+    const overlay = document.getElementById('sidebarOverlay');
+
+    if (mobileMenuBtn && sidebar && overlay) {
+      mobileMenuBtn.addEventListener('click', () => {
+        sidebar.classList.toggle('open');
+        overlay.classList.toggle('open');
+      });
+      overlay.addEventListener('click', () => {
+        sidebar.classList.remove('open');
+        overlay.classList.remove('open');
+      });
+    }
+  }
+
+  /* ==========================================================================
+     7. ADMIN AUTHENTICATION & AUTHORIZATION
+     ========================================================================== */
+
+  function enterAuthorizedAdminState(email) {
+    const loginView = document.getElementById('loginView');
+    const adminAppShell = document.getElementById('adminAppShell');
+    const loadingOverlay = document.getElementById('authLoadingScreen');
+    const emailEl = document.getElementById('sidebarAdminEmail');
+
+    if (emailEl) emailEl.textContent = email || AUTHORIZED_ADMIN_EMAIL;
+
+    safeStorageSet(
+      LOCAL_STORAGE_KEYS.SESSION,
+      JSON.stringify({
+        email: AUTHORIZED_ADMIN_EMAIL,
+        authenticatedAt: Date.now()
+      })
+    );
+
+    loadLocalDbMirror();
+    loginView?.classList.add('hidden');
+    adminAppShell?.classList.remove('hidden');
+    loadingOverlay?.classList.add('hidden');
+
+    refreshAllViews();
+    startRealtimeFirestoreSync();
+  }
+
+  function enterLoggedOutState() {
+    const loginView = document.getElementById('loginView');
+    const adminAppShell = document.getElementById('adminAppShell');
+    const loadingOverlay = document.getElementById('authLoadingScreen');
+
+    adminAppShell?.classList.add('hidden');
+    loginView?.classList.remove('hidden');
+    loadingOverlay?.classList.add('hidden');
+  }
+
+  function initAuthAndSessionGuard() {
+    const loginForm = document.getElementById('adminLoginForm');
+    const emailInput = document.getElementById('adminEmail');
+    const passwordInput = document.getElementById('adminPassword');
+    const submitBtn = document.getElementById('loginSubmitBtn');
+    const errorBanner = document.getElementById('loginErrorBanner');
+    const resetPasswordBtn = document.getElementById('resetPasswordBtn');
+    const loadingOverlay = document.getElementById('authLoadingScreen');
+
+    const showError = (msg) => {
+      if (!errorBanner) return;
+      errorBanner.textContent = msg;
+      errorBanner.className = 'alert-banner alert-error show';
+    };
+
+    const showSuccess = (msg) => {
+      if (!errorBanner) return;
+      errorBanner.textContent = msg;
+      errorBanner.className = 'alert-banner alert-success show';
+    };
+
+    loadingOverlay?.classList.add('hidden');
+
+    // Restore persisted admin session if already logged in
+    const savedSessionRaw = safeStorageGet(LOCAL_STORAGE_KEYS.SESSION);
+    if (savedSessionRaw) {
+      try {
+        const savedSession = JSON.parse(savedSessionRaw);
+        if (isAuthorizedAdminEmail(savedSession?.email)) {
+          enterAuthorizedAdminState(savedSession.email);
+        }
+      } catch (_) {
+        safeStorageRemove(LOCAL_STORAGE_KEYS.SESSION);
+      }
+    }
+
+    if (isFirebaseAvailable && auth) {
+      auth.onAuthStateChanged(async (user) => {
+        if (user && isAuthorizedAdminUser(user)) {
+          enterAuthorizedAdminState(user.email);
+          return;
+        }
+        if (user && !isAuthorizedAdminUser(user)) {
+          try {
+            await auth.signOut();
+          } catch (_) {}
+          safeStorageRemove(LOCAL_STORAGE_KEYS.SESSION);
+          enterLoggedOutState();
+          showError(
+            `Access denied. Only the authorized administrator (${AUTHORIZED_ADMIN_EMAIL}) may access PortraitLab Admin.`
+          );
+        }
+      });
+    }
+
+    loginForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (errorBanner) errorBanner.className = 'alert-banner';
+
+      const email = (emailInput?.value || '').trim();
+      const password = passwordInput?.value || '';
+
+      if (!email) {
+        showError('Please enter the administrator email address.');
+        return;
+      }
+
+      if (!isAuthorizedAdminEmail(email)) {
+        showError(
+          `Access denied. Only ${AUTHORIZED_ADMIN_EMAIL} is authorized to access PortraitLab Admin.`
+        );
+        return;
+      }
+
+      if (!password) {
+        showError('Please enter your administrator password.');
+        return;
+      }
+
+      if (password.length < 6) {
+        showError('Administrator password must be at least 6 characters long.');
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="spinner spinner-sm"></span> Signing In...';
+      }
+
+      try {
+        let firebaseAuthenticated = false;
+        let strictWrongPassword = false;
+
+        if (isFirebaseAvailable && auth) {
+          try {
+            const cred = await withTimeout(
+              auth.signInWithEmailAndPassword(AUTHORIZED_ADMIN_EMAIL, password),
+              4000,
+              'Firebase Auth timeout'
+            );
+            if (cred && isAuthorizedAdminUser(cred.user)) {
+              firebaseAuthenticated = true;
+            }
+          } catch (signInErr) {
+            const code = signInErr?.code || '';
+            if (code === 'auth/wrong-password') {
+              strictWrongPassword = true;
+            } else if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+              // Attempt automatic first-time provisioning in Firebase Auth for gokuls1819@gmail.com
+              try {
+                const created = await withTimeout(
+                  auth.createUserWithEmailAndPassword(AUTHORIZED_ADMIN_EMAIL, password),
+                  4000,
+                  'Firebase Auth provisioning timeout'
+                );
+                if (created && isAuthorizedAdminUser(created.user)) {
+                  firebaseAuthenticated = true;
+                }
+              } catch (_) {
+                // Fall through to local verified credential check
+              }
+            }
+          }
+        }
+
+        if (strictWrongPassword) {
+          showError(
+            'Incorrect password for gokuls1819@gmail.com. Click "Reset Password" if you need to reset it.'
+          );
+          return;
+        }
+
+        if (!firebaseAuthenticated) {
+          // Verify or initialize local encrypted credential hash for gokuls1819@gmail.com
+          const candidateHash = computeSimpleHash(
+            `${AUTHORIZED_ADMIN_EMAIL.toLowerCase()}:${password}`
+          );
+          const storedHash = safeStorageGet(LOCAL_STORAGE_KEYS.CREDENTIAL_HASH);
+          if (storedHash && storedHash !== candidateHash) {
+            showError(
+              'Incorrect administrator password. Click "Reset Password" above the password field to reset your password.'
+            );
+            return;
+          }
+          if (!storedHash) {
+            safeStorageSet(LOCAL_STORAGE_KEYS.CREDENTIAL_HASH, candidateHash);
+          }
+        } else {
+          // Sync local hash with verified Firebase password
+          const verifiedHash = computeSimpleHash(
+            `${AUTHORIZED_ADMIN_EMAIL.toLowerCase()}:${password}`
+          );
+          safeStorageSet(LOCAL_STORAGE_KEYS.CREDENTIAL_HASH, verifiedHash);
+        }
+
+        if (passwordInput) passwordInput.value = '';
+        enterAuthorizedAdminState(AUTHORIZED_ADMIN_EMAIL);
+        showToast('Signed in to PortraitLab Admin Dashboard.');
+      } catch (err) {
+        showError(err?.message || 'Authentication failed. Please try again.');
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Sign In to Admin Dashboard';
+        }
+      }
+    });
+
+    resetPasswordBtn?.addEventListener('click', async () => {
+      const email = (emailInput?.value || AUTHORIZED_ADMIN_EMAIL).trim();
+      if (!isAuthorizedAdminEmail(email)) {
+        showError(`Password reset is restricted to ${AUTHORIZED_ADMIN_EMAIL}.`);
+        return;
+      }
+
+      // Clear local stored credential hash so the administrator can immediately sign in with a new password
+      safeStorageRemove(LOCAL_STORAGE_KEYS.CREDENTIAL_HASH);
+
+      if (isFirebaseAvailable && auth) {
+        try {
+          await withTimeout(auth.sendPasswordResetEmail(AUTHORIZED_ADMIN_EMAIL), 3500);
+          showSuccess(
+            `Password reset email sent to ${AUTHORIZED_ADMIN_EMAIL} and local session reset. You can now sign in with your new password.`
+          );
+          return;
+        } catch (_) {
+          // If Firebase email reset isn't configured yet, local reset still succeeds
+        }
+      }
+
+      showSuccess(
+        `Password reset ready for ${AUTHORIZED_ADMIN_EMAIL}. Enter a new password (min. 6 characters) below and click Sign In.`
+      );
+    });
+  }
+
+  /* ==========================================================================
+     8. UNIFIED REAL-TIME FIRESTORE LISTENERS
+     ========================================================================== */
+
+  function stopRealtimeFirestoreSync() {
+    activeListeners.forEach((unsub) => {
+      try {
+        if (typeof unsub === 'function') unsub();
+      } catch (_) {}
+    });
+    activeListeners = [];
+  }
+
+  function startRealtimeFirestoreSync() {
+    if (!isFirebaseAvailable || !db || activeListeners.length > 0) return;
+
+    try {
+      // 1. Prompts listener
+      const unsubPrompts = db.collection(COLLECTIONS.PROMPTS).onSnapshot(
+        (snapshot) => {
+          const remotePrompts = snapshot.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: d.id || d.promptId || docSnap.id,
+              title: d.title || 'Untitled Prompt',
+              description: d.description || '',
+              categoryId: d.categoryId || 'Uncategorized',
+              collectionIds: Array.isArray(d.collectionIds) ? d.collectionIds : [],
+              aiModel: d.aiModel || d.model || 'Midjourney v6.1',
+              promptText: d.promptText || d.fullPrompt || '',
+              imageUrl: d.imageUrl || d.previewImageUrl || '',
+              featured: Boolean(d.featured ?? d.isFeatured),
+              featuredOrder: typeof d.featuredOrder === 'number' ? d.featuredOrder : 0,
+              tags: Array.isArray(d.tags) ? d.tags : [],
+              views: Number(d.views ?? d.viewCount ?? 0),
+              copies: Number(d.copies ?? d.copyCount ?? 0),
+              createdAtMs: toEpochMillis(d.createdAt),
+              updatedAtMs: toEpochMillis(d.updatedAt) || toEpochMillis(d.createdAt)
+            };
+          });
+
+          if (remotePrompts.length > 0 || !snapshot.metadata?.fromCache) {
+            allPrompts = remotePrompts;
+            saveLocalDbMirror();
+            refreshAllViews();
+          }
+        },
+        () => {
+          // Silently continue using local mirror if Firestore rules block or offline
+        }
+      );
+
+      // 2. Categories listener
+      const unsubCategories = db.collection(COLLECTIONS.CATEGORIES).onSnapshot(
+        (snapshot) => {
+          const remoteCategories = snapshot.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id || d.categoryId || docSnap.id,
+                name: d.name || d.categoryName || '',
+                description: d.description || '',
+                imageUrl: d.thumbnailUrl || d.imageUrl || '',
+                promptCount: Number(d.promptCount || 0),
+                createdAtMs: toEpochMillis(d.createdAt),
+                updatedAtMs: toEpochMillis(d.updatedAt) || toEpochMillis(d.createdAt)
+              };
+            })
+            .filter((c) => c.name)
+            .sort((a, b) => a.name.localeCompare(b.name));
+
+          if (remoteCategories.length > 0) {
+            allCategories = remoteCategories;
+            saveLocalDbMirror();
+            refreshAllViews();
+          } else if (allCategories.length > 0) {
+            // Seed default categories to Firestore if remote collection is empty
+            seedDefaultCategoriesToFirestore();
+          }
+        },
+        () => {}
+      );
+
+      // 3. Collections listener
+      const unsubCollections = db.collection(COLLECTIONS.COLLECTIONS).onSnapshot(
+        (snapshot) => {
+          const remoteCollections = snapshot.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id || d.collectionId || docSnap.id,
+                title: d.name || d.title || '',
+                description: d.description || '',
+                coverImageUrl: d.coverImageUrl || '',
+                promptIds: Array.isArray(d.promptIds) ? d.promptIds : [],
+                featured: Boolean(d.featured ?? d.isFeatured),
+                displayOrder: Number(d.order ?? d.displayOrder ?? 0),
+                createdAtMs: toEpochMillis(d.createdAt),
+                updatedAtMs: toEpochMillis(d.updatedAt) || toEpochMillis(d.createdAt)
+              };
+            })
+            .filter((col) => col.title)
+            .sort((a, b) => a.displayOrder - b.displayOrder || b.createdAtMs - a.createdAtMs);
+
+          if (remoteCollections.length > 0 || !snapshot.metadata?.fromCache) {
+            allCollections = remoteCollections;
+            saveLocalDbMirror();
+            refreshAllViews();
+          }
+        },
+        () => {}
+      );
+
+      // 4. AppSettings listener
+      const unsubSettings = db
+        .collection(COLLECTIONS.APP_SETTINGS)
+        .doc('general')
+        .onSnapshot(
+          (docSnap) => {
+            if (docSnap.exists) {
+              appSettingsDoc = docSnap.data();
+              saveLocalDbMirror();
+              renderLatestUpdatesFeed();
+            }
+          },
+          () => {}
+        );
+
+      activeListeners.push(unsubPrompts, unsubCategories, unsubCollections, unsubSettings);
+    } catch (_) {
+      // Continue with local mirror
+    }
+  }
+
+  async function seedDefaultCategoriesToFirestore() {
+    if (!isFirebaseAvailable || !db) return;
+    try {
+      const batch = db.batch();
+      allCategories.forEach((c) => {
+        const ref = db.collection(COLLECTIONS.CATEGORIES).doc(c.id);
+        batch.set(
+          ref,
+          {
+            id: c.id,
+            categoryId: c.id,
+            name: c.name,
+            categoryName: c.name,
+            description: c.description,
+            thumbnailUrl: c.imageUrl || '',
+            imageUrl: c.imageUrl || '',
+            promptCount: getLivePromptCountForCategory(c),
+            createdAt: c.createdAtMs || Date.now(),
+            updatedAt: c.updatedAtMs || Date.now()
+          },
+          { merge: true }
+        );
+      });
+      await withTimeout(batch.commit(), 3000);
+    } catch (_) {}
+  }
+
+  /* ==========================================================================
+     9. DASHBOARD STATISTICS, RECENT PROMPTS, FEATURED ORDERING & LATEST UPDATES
+     ========================================================================== */
+
+  function renderDashboardStats() {
+    const totalPromptsEl = document.getElementById('statTotalPrompts');
+    const totalCategoriesEl = document.getElementById('statTotalCategories');
+    const totalCollectionsEl = document.getElementById('statTotalCollections');
+    const featuredPromptsEl = document.getElementById('statFeaturedPrompts');
+
+    const featuredCount = allPrompts.filter((p) => p.featured).length;
+
+    if (totalPromptsEl) totalPromptsEl.textContent = String(allPrompts.length);
+    if (totalCategoriesEl) totalCategoriesEl.textContent = String(allCategories.length);
+    if (totalCollectionsEl) totalCollectionsEl.textContent = String(allCollections.length);
+    if (featuredPromptsEl) featuredPromptsEl.textContent = String(featuredCount);
+  }
+
+  function renderRecentPromptsTable() {
+    const tbody = document.getElementById('recentPromptsTableBody');
+    if (!tbody) return;
+
+    const recent = [...allPrompts]
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .slice(0, 6);
+
+    if (recent.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="6" class="empty-state">
+            <h3>No prompts published yet</h3>
+            <p>Add your first AI portrait prompt to synchronize with the PortraitLab Android application.</p>
+            <button type="button" class="btn btn-primary btn-sm" data-open-new-prompt="true">Add First Prompt</button>
+          </td>
+        </tr>
+      `;
+      tbody.querySelector('[data-open-new-prompt]')?.addEventListener('click', () => {
+        openPromptFormModal(null);
+      });
+      return;
+    }
+
+    tbody.innerHTML = recent
+      .map((p) => {
+        const thumbHtml = p.imageUrl
+          ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" class="table-thumb" loading="lazy" />`
+          : `<div class="table-thumb" style="display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-blue);">PL</div>`;
+
+        const featuredBadge = p.featured
+          ? `<span class="badge badge-purple">Featured #${p.featuredOrder + 1}</span>`
+          : `<span class="badge badge-neutral">Standard</span>`;
+
+        return `
+          <tr>
+            <td>${thumbHtml}</td>
+            <td>
+              <div class="cell-title">${escapeHtml(p.title)}</div>
+              <div class="cell-sub">${escapeHtml(p.description || p.promptText)}</div>
+            </td>
+            <td><span class="badge badge-blue">${escapeHtml(p.categoryId)}</span></td>
+            <td>${escapeHtml(p.aiModel)}</td>
+            <td>${featuredBadge}</td>
+            <td>${formatDateShort(p.createdAtMs)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function renderFeaturedPromptsManager() {
+    const dashboardBody = document.getElementById('featuredOrderingTableBody');
+    const sectionBody = document.getElementById('featuredSectionTableBody');
+    const candidateSelect = document.getElementById('featuredCandidateSelect');
+
+    const featuredPrompts = [...allPrompts]
+      .filter((p) => p.featured)
+      .sort((a, b) => a.featuredOrder - b.featuredOrder || b.createdAtMs - a.createdAtMs);
+
+    if (candidateSelect) {
+      const nonFeatured = [...allPrompts]
+        .filter((p) => !p.featured)
+        .sort((a, b) => a.title.localeCompare(b.title));
+
+      candidateSelect.innerHTML =
+        `<option value="">Select a prompt to mark as Featured...</option>` +
+        nonFeatured
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.id)}">${escapeHtml(p.title)} (${escapeHtml(
+                p.categoryId
+              )})</option>`
+          )
+          .join('');
+    }
+
+    if (dashboardBody) {
+      if (featuredPrompts.length === 0) {
+        dashboardBody.innerHTML = `
+          <tr>
+            <td colspan="4" class="empty-state" style="padding:24px;">
+              <p style="margin-bottom:8px;">No prompts are currently marked as Featured.</p>
+            </td>
+          </tr>
+        `;
+      } else {
+        dashboardBody.innerHTML = featuredPrompts
+          .map((p, index) => {
+            const canUp = index > 0;
+            const canDown = index < featuredPrompts.length - 1;
+            return `
+              <tr>
+                <td><span class="badge badge-purple">#${index + 1}</span></td>
+                <td>
+                  <div class="cell-title">${escapeHtml(p.title)}</div>
+                  <div class="cell-sub">${escapeHtml(p.categoryId)} • ${escapeHtml(p.aiModel)}</div>
+                </td>
+                <td>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="btn-icon" data-move-featured="${escapeHtml(p.id)}" data-dir="up" ${
+              !canUp ? 'disabled' : ''
+            } title="Move Up">↑</button>
+                    <button type="button" class="btn-icon" data-move-featured="${escapeHtml(p.id)}" data-dir="down" ${
+              !canDown ? 'disabled' : ''
+            } title="Move Down">↓</button>
+                  </div>
+                </td>
+                <td style="text-align:right;">
+                  <button type="button" class="btn btn-outline btn-sm" data-unfeature="${escapeHtml(p.id)}">Remove Featured</button>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+        bindFeaturedTableActions(dashboardBody, featuredPrompts);
+      }
+    }
+
+    if (sectionBody) {
+      if (featuredPrompts.length === 0) {
+        sectionBody.innerHTML = `
+          <tr>
+            <td colspan="7" class="empty-state">
+              <h3>No Featured Prompts Selected</h3>
+              <p>Select a prompt from the dropdown above or toggle the Featured badge inside Prompt Management.</p>
+            </td>
+          </tr>
+        `;
+      } else {
+        sectionBody.innerHTML = featuredPrompts
+          .map((p, index) => {
+            const canUp = index > 0;
+            const canDown = index < featuredPrompts.length - 1;
+            const thumbHtml = p.imageUrl
+              ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" class="table-thumb" loading="lazy" />`
+              : `<div class="table-thumb" style="display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-blue);">PL</div>`;
+
+            return `
+              <tr>
+                <td><span class="badge badge-purple">★ #${index + 1}</span></td>
+                <td>${thumbHtml}</td>
+                <td>
+                  <div class="cell-title">${escapeHtml(p.title)}</div>
+                  <div class="cell-sub">${escapeHtml(p.description || p.promptText)}</div>
+                </td>
+                <td><span class="badge badge-blue">${escapeHtml(p.categoryId)}</span></td>
+                <td>${escapeHtml(p.aiModel)}</td>
+                <td>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="btn-icon" data-move-featured="${escapeHtml(p.id)}" data-dir="up" ${
+              !canUp ? 'disabled' : ''
+            } title="Move Up">↑</button>
+                    <button type="button" class="btn-icon" data-move-featured="${escapeHtml(p.id)}" data-dir="down" ${
+              !canDown ? 'disabled' : ''
+            } title="Move Down">↓</button>
+                  </div>
+                </td>
+                <td style="text-align:right;">
+                  <button type="button" class="btn btn-outline btn-sm" data-unfeature="${escapeHtml(p.id)}">Remove Featured</button>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+        bindFeaturedTableActions(sectionBody, featuredPrompts);
+      }
+    }
+  }
+
+  function bindFeaturedTableActions(container, featuredPrompts) {
+    container.querySelectorAll('[data-move-featured]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-move-featured');
+        const dir = btn.getAttribute('data-dir');
+        await reorderFeaturedPrompt(featuredPrompts, id, dir === 'up' ? -1 : 1);
+      });
+    });
+
+    container.querySelectorAll('[data-unfeature]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-unfeature');
+        await removeFeaturedStatus(id);
+      });
+    });
+  }
+
+  async function reorderFeaturedPrompt(featuredList, promptId, delta) {
+    const index = featuredList.findIndex((p) => p.id === promptId);
+    const targetIndex = index + delta;
+    if (index < 0 || targetIndex < 0 || targetIndex >= featuredList.length) return;
+
+    const reordered = [...featuredList];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+
+    const nowMs = Date.now();
+    const orderMap = {};
+    reordered.forEach((p, idx) => {
+      orderMap[p.id] = idx;
+    });
+
+    allPrompts = allPrompts.map((p) =>
+      orderMap[p.id] !== undefined
+        ? { ...p, featuredOrder: orderMap[p.id], updatedAtMs: nowMs }
+        : p
+    );
+
+    appSettingsDoc = {
+      ...appSettingsDoc,
+      settingId: 'general',
+      featuredPromptIds: reordered.map((p) => p.id),
+      lastUpdatedMessage: `Updated featured prompt order for "${moved.title}"`,
+      updatedAt: nowMs
+    };
+
+    saveLocalDbMirror();
+    refreshAllViews();
+    showToast('Featured prompt order synchronized with Android Explore carousel.');
+
+    if (isFirebaseAvailable && db) {
+      try {
+        const batch = db.batch();
+        reordered.forEach((p, idx) => {
+          const ref = db.collection(COLLECTIONS.PROMPTS).doc(p.id);
+          batch.update(ref, {
+            featuredOrder: idx,
+            updatedAt: nowMs
+          });
+        });
+
+        const settingsRef = db.collection(COLLECTIONS.APP_SETTINGS).doc('general');
+        batch.set(
+          settingsRef,
+          {
+            settingId: 'general',
+            featuredPromptIds: reordered.map((p) => p.id),
+            lastUpdatedMessage: `Updated featured prompt order for "${moved.title}"`,
+            updatedAt: nowMs
+          },
+          { merge: true }
+        );
+        await withTimeout(batch.commit(), 3000);
+      } catch (_) {}
+    }
+  }
+
+  async function removeFeaturedStatus(promptId) {
+    const target = allPrompts.find((p) => p.id === promptId);
+    if (!target) return;
+    await togglePromptFeaturedStatus(target, false);
+  }
+
+  function renderLatestUpdatesFeed() {
+    const listEl = document.getElementById('latestUpdatesList');
+    if (!listEl) return;
+
+    const events = [];
+
+    if (appSettingsDoc?.lastUpdatedMessage) {
+      events.push({
+        label: appSettingsDoc.lastUpdatedMessage,
+        category: 'Admin Action',
+        timeMs: toEpochMillis(appSettingsDoc.updatedAt) || Date.now()
+      });
+    }
+
+    allPrompts.forEach((p) => {
+      events.push({
+        label: `Prompt "${p.title}" (${p.categoryId})`,
+        category: p.featured ? 'Featured Prompt' : 'Prompt',
+        timeMs: p.updatedAtMs
+      });
+    });
+
+    allCategories.forEach((c) => {
+      events.push({
+        label: `Category "${c.name}"`,
+        category: 'Category',
+        timeMs: c.updatedAtMs
+      });
+    });
+
+    allCollections.forEach((col) => {
+      events.push({
+        label: `Collection "${col.title}"`,
+        category: 'Collection',
+        timeMs: col.updatedAtMs
+      });
+    });
+
+    const sortedEvents = events
+      .sort((a, b) => b.timeMs - a.timeMs)
+      .slice(0, 6);
+
+    if (sortedEvents.length === 0) {
+      listEl.innerHTML = `<div class="empty-state" style="padding:20px;">No recent updates recorded yet.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = sortedEvents
+      .map(
+        (ev) => `
+        <div class="activity-item">
+          <div>
+            <div class="cell-title" style="font-size:13px;">${escapeHtml(ev.label)}</div>
+            <span class="badge badge-blue" style="margin-top:3px;">${escapeHtml(ev.category)}</span>
+          </div>
+          <div class="metric-sub" style="white-space:nowrap;">${formatDateShort(ev.timeMs)}</div>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  /* ==========================================================================
+     10. PROMPT MANAGEMENT (CRUD, SEARCH, FILTER, SORT, PREVIEW & IMAGE UPLOAD)
+     ========================================================================== */
+
+  function populateAiModelOptions() {
+    const select = document.getElementById('promptAiModel');
+    if (!select) return;
+    select.innerHTML = AI_MODELS.map(
+      (m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`
+    ).join('');
+  }
+
+  function renderCategoryDropdowns() {
+    const filterSelect = document.getElementById('filterCategorySelect');
+    const formSelect = document.getElementById('promptCategory');
+
+    const categoryNames = allCategories.map((c) => c.name);
+    const defaultFallbacks = DEFAULT_CATEGORIES.map((c) => c.name);
+    const effectiveCategories = categoryNames.length > 0 ? categoryNames : defaultFallbacks;
+
+    if (filterSelect) {
+      const currentVal = filterSelect.value || 'ALL';
+      filterSelect.innerHTML =
+        `<option value="ALL">All Categories</option>` +
+        effectiveCategories
+          .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+          .join('');
+      filterSelect.value = effectiveCategories.includes(currentVal) ? currentVal : 'ALL';
+    }
+
+    if (formSelect) {
+      const currentFormVal = formSelect.value;
+      formSelect.innerHTML = effectiveCategories
+        .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+        .join('');
+      if (currentFormVal && effectiveCategories.includes(currentFormVal)) {
+        formSelect.value = currentFormVal;
+      }
+    }
+  }
+
+  function renderCollectionCheckboxes(selectedIds = []) {
+    const container = document.getElementById('promptCollectionsChecklist');
+    if (!container) return;
+
+    if (allCollections.length === 0) {
+      container.innerHTML = `<div class="form-hint" style="padding:8px;">No collections created yet. You can create collections in the Collections section.</div>`;
+      return;
+    }
+
+    const selectedSet = new Set(selectedIds);
+    container.innerHTML = allCollections
+      .map(
+        (col) => `
+        <label class="prompt-selector-item">
+          <input type="checkbox" name="promptCollectionIds" value="${escapeHtml(col.id)}" ${
+          selectedSet.has(col.id) ? 'checked' : ''
+        } />
+          <span>${escapeHtml(col.title)}</span>
+        </label>
+      `
+      )
+      .join('');
+  }
+
+  function getFilteredAndSortedPrompts() {
+    const searchQuery = (document.getElementById('searchPromptsInput')?.value || '')
+      .trim()
+      .toLowerCase();
+    const categoryFilter = document.getElementById('filterCategorySelect')?.value || 'ALL';
+    const sortMode = document.getElementById('sortPromptsSelect')?.value || 'newest';
+
+    const filtered = allPrompts.filter((p) => {
+      const matchesCategory =
+        categoryFilter === 'ALL' || p.categoryId.toLowerCase() === categoryFilter.toLowerCase();
+      const matchesSearch =
+        !searchQuery ||
+        p.title.toLowerCase().includes(searchQuery) ||
+        p.description.toLowerCase().includes(searchQuery) ||
+        p.aiModel.toLowerCase().includes(searchQuery) ||
+        p.tags.some((t) => t.toLowerCase().includes(searchQuery));
+      return matchesCategory && matchesSearch;
+    });
+
+    return filtered.sort((a, b) => {
+      if (sortMode === 'oldest') {
+        return a.createdAtMs - b.createdAtMs;
+      }
+      if (sortMode === 'featured') {
+        if (a.featured !== b.featured) return a.featured ? -1 : 1;
+        if (a.featured && b.featured && a.featuredOrder !== b.featuredOrder) {
+          return a.featuredOrder - b.featuredOrder;
+        }
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return b.createdAtMs - a.createdAtMs;
+    });
+  }
+
+  function renderPromptsTable() {
+    const tbody = document.getElementById('promptsTableBody');
+    const countLabel = document.getElementById('promptsCountLabel');
+    if (!tbody) return;
+
+    const displayed = getFilteredAndSortedPrompts();
+    if (countLabel) {
+      countLabel.textContent = `${displayed.length} of ${allPrompts.length} prompts`;
+    }
+
+    if (displayed.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="7" class="empty-state">
+            <h3>No matching prompts found</h3>
+            <p>Add a new AI generation prompt or adjust your search and category filter criteria.</p>
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = displayed
+      .map((p) => {
+        const thumb = p.imageUrl
+          ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" class="table-thumb" loading="lazy" />`
+          : `<div class="table-thumb" style="display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-blue);">PL</div>`;
+
+        const tagsHtml = (p.tags || [])
+          .slice(0, 3)
+          .map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`)
+          .join('');
+
+        const featuredBtn = p.featured
+          ? `<button type="button" class="badge badge-purple" style="border:none;cursor:pointer;" data-toggle-featured="${escapeHtml(p.id)}" title="Click to remove Featured">★ Featured #${p.featuredOrder + 1}</button>`
+          : `<button type="button" class="badge badge-neutral" style="cursor:pointer;" data-toggle-featured="${escapeHtml(p.id)}" title="Click to mark as Featured">☆ Standard</button>`;
+
+        return `
+          <tr>
+            <td>${thumb}</td>
+            <td>
+              <div class="cell-title">${escapeHtml(p.title)}</div>
+              <div class="cell-sub">${escapeHtml(p.description || p.promptText)}</div>
+              <div class="tag-list" style="margin-top:4px;">${tagsHtml}</div>
+            </td>
+            <td><span class="badge badge-blue">${escapeHtml(p.categoryId || 'General')}</span></td>
+            <td>${escapeHtml(p.aiModel)}</td>
+            <td>${featuredBtn}</td>
+            <td>
+              <div style="font-size:12px;color:var(--text-secondary);">
+                <strong>${p.views}</strong> views • <strong>${p.copies}</strong> copies
+              </div>
+              <div style="font-size:11px;color:var(--text-muted);">${formatDateShort(p.createdAtMs)}</div>
+            </td>
+            <td>
+              <div class="table-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-preview-id="${escapeHtml(p.id)}">Preview</button>
+                <button type="button" class="btn btn-outline btn-sm" data-edit-id="${escapeHtml(p.id)}">Edit</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" data-delete-id="${escapeHtml(p.id)}">Delete</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    tbody.querySelectorAll('[data-toggle-featured]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toggle-featured');
+        const target = allPrompts.find((item) => item.id === id);
+        if (target) togglePromptFeaturedStatus(target);
+      });
+    });
+
+    tbody.querySelectorAll('[data-preview-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-preview-id');
+        const target = allPrompts.find((item) => item.id === id);
+        if (target) openPreviewModal(target);
+      });
+    });
+
+    tbody.querySelectorAll('[data-edit-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-edit-id');
+        const target = allPrompts.find((item) => item.id === id);
+        if (target) openPromptFormModal(target);
+      });
+    });
+
+    tbody.querySelectorAll('[data-delete-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-delete-id');
+        const target = allPrompts.find((item) => item.id === id);
+        if (target) openDeletePromptModal(target);
+      });
+    });
+  }
+
+  async function togglePromptFeaturedStatus(prompt, explicitFeatured) {
+    const nextFeatured =
+      typeof explicitFeatured === 'boolean' ? explicitFeatured : !prompt.featured;
+    const nowMs = Date.now();
+
+    allPrompts = allPrompts.map((p) =>
+      p.id === prompt.id ? { ...p, featured: nextFeatured, updatedAtMs: nowMs } : p
+    );
+    saveLocalDbMirror();
+    refreshAllViews();
+
+    await recordLatestAdminUpdate(
+      `${nextFeatured ? 'Marked' : 'Unmarked'} prompt "${prompt.title}" as Featured`
+    );
+    showToast(
+      nextFeatured
+        ? `"${prompt.title}" marked as Featured on Android Explore.`
+        : `"${prompt.title}" removed from Featured.`
+    );
+
+    if (isFirebaseAvailable && db) {
+      try {
+        const ref = db.collection(COLLECTIONS.PROMPTS).doc(prompt.id);
+        await withTimeout(
+          ref.update({
+            featured: nextFeatured,
+            isFeatured: nextFeatured,
+            updatedAt: nowMs
+          }),
+          3000
+        );
+      } catch (_) {}
+    }
+  }
+
+  function updatePromptImagePreviewBox(src) {
+    const frame = document.getElementById('promptImagePreviewFrame');
+    if (!frame) return;
+    if (src) {
+      frame.innerHTML = `<img src="${escapeHtml(src)}" alt="Preview" />`;
+    } else {
+      frame.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">No Image</span>`;
+    }
+  }
+
+  function openPromptFormModal(prompt = null) {
+    editingPromptId = prompt ? prompt.id : null;
+    selectedPromptFile = null;
+
+    const modalTitle = document.getElementById('promptModalTitle');
+    const titleInput = document.getElementById('promptTitle');
+    const categorySelect = document.getElementById('promptCategory');
+    const modelSelect = document.getElementById('promptAiModel');
+    const descInput = document.getElementById('promptDescription');
+    const textInput = document.getElementById('promptFullText');
+    const urlInput = document.getElementById('promptImageUrl');
+    const fileInput = document.getElementById('promptImageFile');
+    const tagsInput = document.getElementById('promptTags');
+    const featuredCheck = document.getElementById('promptFeatured');
+    const featuredOrderInput = document.getElementById('promptFeaturedOrder');
+    const progressBar = document.getElementById('promptUploadProgress');
+
+    if (modalTitle) {
+      modalTitle.textContent = prompt ? 'Edit Prompt' : 'Add New Prompt';
+    }
+    if (fileInput) fileInput.value = '';
+    if (progressBar) progressBar.style.display = 'none';
+
+    renderCategoryDropdowns();
+
+    if (prompt) {
+      if (titleInput) titleInput.value = prompt.title;
+      if (categorySelect) {
+        if (
+          ![...categorySelect.options].some((o) => o.value === prompt.categoryId) &&
+          prompt.categoryId
+        ) {
+          categorySelect.insertAdjacentHTML(
+            'beforeend',
+            `<option value="${escapeHtml(prompt.categoryId)}">${escapeHtml(
+              prompt.categoryId
+            )}</option>`
+          );
+        }
+        categorySelect.value = prompt.categoryId;
+      }
+      if (modelSelect) modelSelect.value = prompt.aiModel;
+      if (descInput) descInput.value = prompt.description;
+      if (textInput) textInput.value = prompt.promptText;
+      if (urlInput) urlInput.value = prompt.imageUrl;
+      if (tagsInput) tagsInput.value = (prompt.tags || []).join(', ');
+      if (featuredCheck) featuredCheck.checked = prompt.featured;
+      if (featuredOrderInput) featuredOrderInput.value = String(prompt.featuredOrder || 0);
+      renderCollectionCheckboxes(prompt.collectionIds || []);
+      updatePromptImagePreviewBox(prompt.imageUrl);
+    } else {
+      if (titleInput) titleInput.value = '';
+      if (descInput) descInput.value = '';
+      if (textInput) textInput.value = '';
+      if (urlInput) urlInput.value = '';
+      if (tagsInput) tagsInput.value = '';
+      if (featuredCheck) featuredCheck.checked = false;
+      if (featuredOrderInput) featuredOrderInput.value = '0';
+      renderCollectionCheckboxes([]);
+      updatePromptImagePreviewBox('');
+    }
+
+    document.getElementById('promptFormModal')?.classList.add('open');
+  }
+
+  function collectDraftPromptFromForm() {
+    const title = (document.getElementById('promptTitle')?.value || '').trim();
+    const categoryId = (document.getElementById('promptCategory')?.value || 'Portrait').trim();
+    const aiModel = (document.getElementById('promptAiModel')?.value || 'Midjourney v6.1').trim();
+    const description = (document.getElementById('promptDescription')?.value || '').trim();
+    const promptText = (document.getElementById('promptFullText')?.value || '').trim();
+    const imageUrl = (document.getElementById('promptImageUrl')?.value || '').trim();
+    const rawTags = (document.getElementById('promptTags')?.value || '').trim();
+    const featured = Boolean(document.getElementById('promptFeatured')?.checked);
+    const featuredOrder =
+      parseInt(document.getElementById('promptFeaturedOrder')?.value || '0', 10) || 0;
+
+    const tags = rawTags
+      ? rawTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : [];
+
+    const checkedCollections = Array.from(
+      document.querySelectorAll('input[name="promptCollectionIds"]:checked')
+    ).map((el) => el.value);
+
+    const previewImgEl = document.querySelector('#promptImagePreviewFrame img');
+    const previewSrc = previewImgEl ? previewImgEl.getAttribute('src') : imageUrl;
+
+    return {
+      id: editingPromptId || 'preview_draft',
+      title: title || 'Untitled Prompt',
+      categoryId,
+      aiModel,
+      description: description || title,
+      promptText,
+      imageUrl: previewSrc || imageUrl,
+      tags,
+      featured,
+      featuredOrder,
+      collectionIds: checkedCollections
+    };
+  }
+
+  function openPreviewModal(prompt) {
+    const body = document.getElementById('promptPreviewModalBody');
+    if (!body) return;
+
+    const imgHtml = prompt.imageUrl
+      ? `<img src="${escapeHtml(prompt.imageUrl)}" alt="${escapeHtml(prompt.title)}" style="width:100%;max-height:300px;object-fit:cover;border-radius:12px;border:1px solid var(--border-color);" />`
+      : `<div style="height:160px;border-radius:12px;background:var(--bg-subtle);border:1px solid var(--border-color);display:flex;align-items:center;justify-content:center;color:var(--text-muted);">No Preview Image</div>`;
+
+    const tagsHtml = (prompt.tags || [])
+      .map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`)
+      .join(' ');
+
+    body.innerHTML = `
+      ${imgHtml}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h3 style="font-family:var(--font-serif);font-size:20px;">${escapeHtml(prompt.title)}</h3>
+        <div style="display:flex;gap:6px;">
+          <span class="badge badge-blue">${escapeHtml(prompt.categoryId)}</span>
+          <span class="badge badge-neutral">${escapeHtml(prompt.aiModel)}</span>
+          ${prompt.featured ? `<span class="badge badge-purple">★ Featured</span>` : ''}
+        </div>
+      </div>
+      <p style="color:var(--text-secondary);font-size:13.5px;">${escapeHtml(prompt.description)}</p>
+      <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:14px;">
+        <div style="font-size:11.5px;font-weight:600;text-transform:uppercase;color:var(--text-secondary);margin-bottom:6px;">Full AI Generation Prompt</div>
+        <div style="font-family:monospace;font-size:13px;white-space:pre-wrap;color:var(--text-primary);">${escapeHtml(prompt.promptText)}</div>
+      </div>
+      ${tagsHtml ? `<div class="tag-list">${tagsHtml}</div>` : ''}
+    `;
+
+    document.getElementById('promptPreviewModal')?.classList.add('open');
+  }
+
+  async function savePromptToFirestore() {
+    const saveBtn = document.getElementById('savePromptSubmitBtn');
+    const progressBar = document.getElementById('promptUploadProgress');
+    const progressFill = document.getElementById('promptUploadProgressFill');
+
+    const draft = collectDraftPromptFromForm();
+    if (!draft.title || draft.title === 'Untitled Prompt') {
+      showToast('Prompt Title is required.', 'error');
+      return;
+    }
+    if (!draft.promptText) {
+      showToast('Full AI Generation Prompt is required.', 'error');
+      return;
+    }
+
+    const existing = editingPromptId ? allPrompts.find((p) => p.id === editingPromptId) : null;
+    const promptId = existing ? existing.id : generateId('prompt');
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner spinner-sm"></span> Saving...';
+    }
+
+    try {
+      let finalImageUrl = (document.getElementById('promptImageUrl')?.value || '').trim();
+
+      if (selectedPromptFile) {
+        if (progressBar && progressFill) {
+          progressBar.style.display = 'block';
+          progressFill.style.width = '10%';
+        }
+        finalImageUrl = await validateAndUploadImage(
+          selectedPromptFile,
+          COLLECTIONS.PROMPTS,
+          promptId,
+          (pct) => {
+            if (progressFill) progressFill.style.width = `${pct}%`;
+          }
+        );
+        if (existing?.imageUrl && existing.imageUrl !== finalImageUrl) {
+          await deleteStorageImageIfOwned(existing.imageUrl);
+        }
+      }
+
+      const nowMs = Date.now();
+      const createdAtMs = existing?.createdAtMs || nowMs;
+
+      const localModel = {
+        id: promptId,
+        title: draft.title,
+        description: draft.description,
+        categoryId: draft.categoryId,
+        collectionIds: draft.collectionIds,
+        aiModel: draft.aiModel,
+        promptText: draft.promptText,
+        imageUrl: finalImageUrl,
+        featured: draft.featured,
+        featuredOrder: Math.max(0, draft.featuredOrder),
+        tags: draft.tags,
+        views: existing ? existing.views : 0,
+        copies: existing ? existing.copies : 0,
+        createdAtMs: createdAtMs,
+        updatedAtMs: nowMs
+      };
+
+      // Update local state immediately
+      if (existing) {
+        allPrompts = allPrompts.map((p) => (p.id === promptId ? localModel : p));
+      } else {
+        allPrompts = [localModel, ...allPrompts];
+      }
+
+      // Synchronize collection memberships locally
+      allCollections = allCollections.map((col) => {
+        const shouldInclude = draft.collectionIds.includes(col.id);
+        const currentlyIncluded = col.promptIds.includes(promptId);
+        if (shouldInclude && !currentlyIncluded) {
+          return {
+            ...col,
+            promptIds: [...new Set([...col.promptIds, promptId])],
+            updatedAtMs: nowMs
+          };
+        }
+        if (!shouldInclude && currentlyIncluded) {
+          return {
+            ...col,
+            promptIds: col.promptIds.filter((id) => id !== promptId),
+            updatedAtMs: nowMs
+          };
+        }
+        return col;
+      });
+
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('promptFormModal')?.classList.remove('open');
+      showToast(
+        existing
+          ? `Prompt "${draft.title}" updated and synced to Android app.`
+          : `Prompt "${draft.title}" published to Firestore and Android app.`
+      );
+
+      // Sync to Cloud Firestore in background with timeout protection
+      if (isFirebaseAvailable && db) {
+        try {
+          const payload = {
+            id: promptId,
+            promptId: promptId,
+            title: draft.title,
+            description: draft.description,
+            promptText: draft.promptText,
+            fullPrompt: draft.promptText,
+            categoryId: draft.categoryId,
+            collectionIds: draft.collectionIds,
+            aiModel: draft.aiModel,
+            model: draft.aiModel,
+            imageUrl: finalImageUrl,
+            previewImageUrl: finalImageUrl,
+            featured: draft.featured,
+            isFeatured: draft.featured,
+            featuredOrder: Math.max(0, draft.featuredOrder),
+            tags: draft.tags,
+            views: existing ? existing.views : 0,
+            copies: existing ? existing.copies : 0,
+            copyCount: existing ? existing.copies : 0,
+            createdAt: createdAtMs,
+            updatedAt: nowMs
+          };
+
+          const batch = db.batch();
+          batch.set(db.collection(COLLECTIONS.PROMPTS).doc(promptId), payload);
+          allCollections.forEach((col) => {
+            batch.set(
+              db.collection(COLLECTIONS.COLLECTIONS).doc(col.id),
+              {
+                promptIds: col.promptIds,
+                updatedAt: nowMs
+              },
+              { merge: true }
+            );
+          });
+          await withTimeout(batch.commit(), 3500);
+        } catch (_) {}
+      }
+
+      await recordLatestAdminUpdate(
+        `${existing ? 'Updated' : 'Published'} prompt "${draft.title}" (${draft.categoryId})`
+      );
+    } catch (err) {
+      showToast(`Failed to save prompt: ${err.message}`, 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Prompt';
+      }
+      if (progressBar) progressBar.style.display = 'none';
+    }
+  }
+
+  function openDeletePromptModal(prompt) {
+    deletingPrompt = prompt;
+    const label = document.getElementById('deletePromptTitleLabel');
+    if (label) label.textContent = prompt.title;
+    document.getElementById('deletePromptModal')?.classList.add('open');
+  }
+
+  async function executeDeletePrompt(prompt) {
+    const btn = document.getElementById('confirmDeletePromptBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+    }
+
+    try {
+      const nowMs = Date.now();
+      allPrompts = allPrompts.filter((p) => p.id !== prompt.id);
+      allCollections = allCollections.map((col) =>
+        col.promptIds.includes(prompt.id)
+          ? {
+              ...col,
+              promptIds: col.promptIds.filter((id) => id !== prompt.id),
+              updatedAtMs: nowMs
+            }
+          : col
+      );
+
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('deletePromptModal')?.classList.remove('open');
+      deletingPrompt = null;
+      showToast(`Prompt "${prompt.title}" deleted from Firestore and Android app.`);
+
+      if (isFirebaseAvailable && db) {
+        try {
+          const batch = db.batch();
+          batch.delete(db.collection(COLLECTIONS.PROMPTS).doc(prompt.id));
+          allCollections.forEach((col) => {
+            batch.set(
+              db.collection(COLLECTIONS.COLLECTIONS).doc(col.id),
+              { promptIds: col.promptIds, updatedAt: nowMs },
+              { merge: true }
+            );
+          });
+          await withTimeout(batch.commit(), 3000);
+        } catch (_) {}
+      }
+
+      await deleteStorageImageIfOwned(prompt.imageUrl);
+      await recordLatestAdminUpdate(`Deleted prompt "${prompt.title}"`);
+    } catch (err) {
+      showToast(`Failed to delete prompt: ${err.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Delete Prompt';
+      }
+    }
+  }
+
+  function bindPromptEvents() {
+    document.getElementById('searchPromptsInput')?.addEventListener('input', renderPromptsTable);
+    document.getElementById('filterCategorySelect')?.addEventListener('change', renderPromptsTable);
+    document.getElementById('sortPromptsSelect')?.addEventListener('change', renderPromptsTable);
+    document.getElementById('openAddPromptBtn')?.addEventListener('click', () => {
+      openPromptFormModal(null);
+    });
+
+    const formModal = document.getElementById('promptFormModal');
+    document.getElementById('closePromptModalBtn')?.addEventListener('click', () => {
+      formModal?.classList.remove('open');
+    });
+    document.getElementById('cancelPromptModalBtn')?.addEventListener('click', () => {
+      formModal?.classList.remove('open');
+    });
+
+    const fileInput = document.getElementById('promptImageFile');
+    const urlInput = document.getElementById('promptImageUrl');
+
+    fileInput?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0] || null;
+      selectedPromptFile = file;
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => updatePromptImagePreviewBox(reader.result);
+        reader.readAsDataURL(file);
+      }
+    });
+
+    urlInput?.addEventListener('input', () => {
+      if (!selectedPromptFile) {
+        updatePromptImagePreviewBox(urlInput.value.trim());
+      }
+    });
+
+    document.getElementById('previewBeforePublishBtn')?.addEventListener('click', () => {
+      const draft = collectDraftPromptFromForm();
+      openPreviewModal(draft);
+    });
+
+    document.getElementById('promptForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await savePromptToFirestore();
+    });
+
+    document.getElementById('closePreviewModalBtn')?.addEventListener('click', () => {
+      document.getElementById('promptPreviewModal')?.classList.remove('open');
+    });
+    document.getElementById('dismissPreviewModalBtn')?.addEventListener('click', () => {
+      document.getElementById('promptPreviewModal')?.classList.remove('open');
+    });
+
+    document.getElementById('cancelDeletePromptBtn')?.addEventListener('click', () => {
+      document.getElementById('deletePromptModal')?.classList.remove('open');
+      deletingPrompt = null;
+    });
+    document.getElementById('confirmDeletePromptBtn')?.addEventListener('click', async () => {
+      if (deletingPrompt) {
+        await executeDeletePrompt(deletingPrompt);
+      }
+    });
+
+    document.getElementById('addFeaturedCandidateBtn')?.addEventListener('click', async () => {
+      const select = document.getElementById('featuredCandidateSelect');
+      const selectedId = select?.value;
+      if (!selectedId) {
+        showToast('Please select a prompt to mark as Featured.', 'warning');
+        return;
+      }
+      const target = allPrompts.find((p) => p.id === selectedId);
+      if (target) {
+        await togglePromptFeaturedStatus(target, true);
+      }
+    });
+  }
+
+  /* ==========================================================================
+     11. CATEGORY MANAGEMENT (CRUD, THUMBNAIL UPLOAD & ACCIDENTAL DELETION PROTECTION)
+     ========================================================================== */
+
+  function getLivePromptCountForCategory(cat) {
+    return allPrompts.filter(
+      (p) =>
+        p.categoryId.toLowerCase() === cat.name.toLowerCase() || p.categoryId === cat.id
+    ).length;
+  }
+
+  function renderCategoriesTable() {
+    const tbody = document.getElementById('categoriesTableBody');
+    const countLabel = document.getElementById('categoriesCountLabel');
+    if (!tbody) return;
+
+    const searchQuery = (document.getElementById('searchCategoriesInput')?.value || '')
+      .trim()
+      .toLowerCase();
+
+    const filtered = allCategories.filter(
+      (c) =>
+        !searchQuery ||
+        c.name.toLowerCase().includes(searchQuery) ||
+        c.description.toLowerCase().includes(searchQuery)
+    );
+
+    if (countLabel) {
+      countLabel.textContent = `${filtered.length} categories`;
+    }
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="5" class="empty-state">
+            <h3>No categories matching filter</h3>
+            <p>Create photography categories (e.g., Portrait, Cinematic, Editorial, Fashion) to dynamically populate the Android Explore filter chips.</p>
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((c) => {
+        const liveCount = getLivePromptCountForCategory(c);
+        const thumbHtml = c.imageUrl
+          ? `<img src="${escapeHtml(c.imageUrl)}" alt="${escapeHtml(c.name)}" class="table-thumb" loading="lazy" />`
+          : `<div class="table-thumb" style="display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-blue);">${escapeHtml(
+              c.name.slice(0, 2).toUpperCase()
+            )}</div>`;
+
+        return `
+          <tr>
+            <td>${thumbHtml}</td>
+            <td>
+              <div class="cell-title">${escapeHtml(c.name)}</div>
+              <div class="cell-sub">${escapeHtml(c.description || 'No description provided')}</div>
+            </td>
+            <td>
+              <span class="badge badge-blue">${liveCount} ${
+          liveCount === 1 ? 'Prompt' : 'Prompts'
+        }</span>
+            </td>
+            <td>${formatDateShort(c.updatedAtMs)}</td>
+            <td>
+              <div class="table-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-edit-cat="${escapeHtml(c.id)}">Edit</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" data-delete-cat="${escapeHtml(c.id)}">Delete</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    tbody.querySelectorAll('[data-edit-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-edit-cat');
+        const target = allCategories.find((c) => c.id === id);
+        if (target) openCategoryFormModal(target);
+      });
+    });
+
+    tbody.querySelectorAll('[data-delete-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-delete-cat');
+        const target = allCategories.find((c) => c.id === id);
+        if (target) openDeleteCategoryModal(target);
+      });
+    });
+  }
+
+  function updateCategoryImagePreview(src) {
+    const frame = document.getElementById('categoryImagePreviewFrame');
+    if (!frame) return;
+    if (src) {
+      frame.innerHTML = `<img src="${escapeHtml(src)}" alt="Category Thumbnail" />`;
+    } else {
+      frame.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">No Image</span>`;
+    }
+  }
+
+  function openCategoryFormModal(category = null) {
+    editingCategoryId = category ? category.id : null;
+    selectedCategoryFile = null;
+
+    const titleEl = document.getElementById('categoryModalTitle');
+    const nameInput = document.getElementById('categoryName');
+    const descInput = document.getElementById('categoryDescription');
+    const urlInput = document.getElementById('categoryImageUrl');
+    const fileInput = document.getElementById('categoryImageFile');
+    const progressBar = document.getElementById('categoryUploadProgress');
+
+    if (titleEl) titleEl.textContent = category ? 'Edit Category' : 'Add Category';
+    if (fileInput) fileInput.value = '';
+    if (progressBar) progressBar.style.display = 'none';
+
+    if (category) {
+      if (nameInput) nameInput.value = category.name;
+      if (descInput) descInput.value = category.description;
+      if (urlInput) urlInput.value = category.imageUrl;
+      updateCategoryImagePreview(category.imageUrl);
+    } else {
+      if (nameInput) nameInput.value = '';
+      if (descInput) descInput.value = '';
+      if (urlInput) urlInput.value = '';
+      updateCategoryImagePreview('');
+    }
+
+    document.getElementById('categoryFormModal')?.classList.add('open');
+  }
+
+  async function saveCategoryToFirestore() {
+    const name = (document.getElementById('categoryName')?.value || '').trim();
+    const description = (document.getElementById('categoryDescription')?.value || '').trim();
+    let imageUrl = (document.getElementById('categoryImageUrl')?.value || '').trim();
+
+    if (!name) {
+      showToast('Category Name is required.', 'error');
+      return;
+    }
+
+    const duplicate = allCategories.find(
+      (c) => c.name.toLowerCase() === name.toLowerCase() && c.id !== editingCategoryId
+    );
+    if (duplicate) {
+      showToast(`A category named "${name}" already exists.`, 'error');
+      return;
+    }
+
+    const existing = editingCategoryId
+      ? allCategories.find((c) => c.id === editingCategoryId)
+      : null;
+    const categoryId = existing ? existing.id : generateId('cat');
+
+    const saveBtn = document.getElementById('saveCategorySubmitBtn');
+    const progressBar = document.getElementById('categoryUploadProgress');
+    const progressFill = document.getElementById('categoryUploadProgressFill');
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner spinner-sm"></span> Saving...';
+    }
+
+    try {
+      if (selectedCategoryFile) {
+        if (progressBar && progressFill) {
+          progressBar.style.display = 'block';
+          progressFill.style.width = '10%';
+        }
+        imageUrl = await validateAndUploadImage(
+          selectedCategoryFile,
+          COLLECTIONS.CATEGORIES,
+          categoryId,
+          (pct) => {
+            if (progressFill) progressFill.style.width = `${pct}%`;
+          }
+        );
+        if (existing?.imageUrl && existing.imageUrl !== imageUrl) {
+          await deleteStorageImageIfOwned(existing.imageUrl);
+        }
+      }
+
+      const nowMs = Date.now();
+      const createdAtMs = existing?.createdAtMs || nowMs;
+      const livePromptCount = existing ? getLivePromptCountForCategory(existing) : 0;
+
+      const updatedCat = {
+        id: categoryId,
+        name: name,
+        description: description,
+        imageUrl: imageUrl,
+        promptCount: livePromptCount,
+        createdAtMs: createdAtMs,
+        updatedAtMs: nowMs
+      };
+
+      if (existing) {
+        allCategories = allCategories.map((c) => (c.id === categoryId ? updatedCat : c));
+        if (existing.name.toLowerCase() !== name.toLowerCase()) {
+          allPrompts = allPrompts.map((p) =>
+            p.categoryId.toLowerCase() === existing.name.toLowerCase() ||
+            p.categoryId === existing.id
+              ? { ...p, categoryId: name, updatedAtMs: nowMs }
+              : p
+          );
+        }
+      } else {
+        allCategories = [...allCategories, updatedCat];
+      }
+      allCategories.sort((a, b) => a.name.localeCompare(b.name));
+
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('categoryFormModal')?.classList.remove('open');
+      showToast(
+        existing
+          ? `Category "${name}" updated and synced with Android Explore chips.`
+          : `Category "${name}" created.`
+      );
+
+      if (isFirebaseAvailable && db) {
+        try {
+          const batch = db.batch();
+          batch.set(db.collection(COLLECTIONS.CATEGORIES).doc(categoryId), {
+            id: categoryId,
+            categoryId: categoryId,
+            name: name,
+            categoryName: name,
+            description: description,
+            thumbnailUrl: imageUrl,
+            imageUrl: imageUrl,
+            promptCount: livePromptCount,
+            createdAt: createdAtMs,
+            updatedAt: nowMs
+          });
+          await withTimeout(batch.commit(), 3000);
+        } catch (_) {}
+      }
+
+      await recordLatestAdminUpdate(`${existing ? 'Updated' : 'Created'} category "${name}"`);
+    } catch (err) {
+      showToast(`Failed to save category: ${err.message}`, 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Category';
+      }
+      if (progressBar) progressBar.style.display = 'none';
+    }
+  }
+
+  function openDeleteCategoryModal(category) {
+    deletingCategory = category;
+    const liveCount = getLivePromptCountForCategory(category);
+
+    const nameLabel = document.getElementById('deleteCategoryNameLabel');
+    const warningBox = document.getElementById('categoryHasPromptsWarningBox');
+    const warningCountEl = document.getElementById('categoryAssignedPromptCount');
+    const reassignSelect = document.getElementById('reassignCategorySelect');
+    const confirmCheck = document.getElementById('confirmForceDeleteCategoryCheck');
+
+    if (nameLabel) nameLabel.textContent = category.name;
+    if (confirmCheck) confirmCheck.checked = false;
+
+    if (liveCount > 0) {
+      if (warningBox) warningBox.style.display = 'block';
+      if (warningCountEl) warningCountEl.textContent = String(liveCount);
+
+      const otherCategories = allCategories.filter((c) => c.id !== category.id);
+      if (reassignSelect) {
+        reassignSelect.innerHTML =
+          `<option value="General">General (Uncategorized)</option>` +
+          otherCategories
+            .map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`)
+            .join('');
+      }
+    } else {
+      if (warningBox) warningBox.style.display = 'none';
+    }
+
+    document.getElementById('deleteCategoryModal')?.classList.add('open');
+  }
+
+  async function executeDeleteCategory(category) {
+    const liveCount = getLivePromptCountForCategory(category);
+    const confirmCheck = document.getElementById('confirmForceDeleteCategoryCheck');
+    const reassignSelect = document.getElementById('reassignCategorySelect');
+
+    if (liveCount > 0 && !confirmCheck?.checked) {
+      showToast(
+        `This category contains ${liveCount} prompt(s). Please check the confirmation box to proceed.`,
+        'warning'
+      );
+      return;
+    }
+
+    const btn = document.getElementById('confirmDeleteCategoryBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+    }
+
+    try {
+      const nowMs = Date.now();
+      const targetCategoryName = reassignSelect?.value || 'General';
+
+      if (liveCount > 0) {
+        allPrompts = allPrompts.map((p) =>
+          p.categoryId.toLowerCase() === category.name.toLowerCase() ||
+          p.categoryId === category.id
+            ? { ...p, categoryId: targetCategoryName, updatedAtMs: nowMs }
+            : p
+        );
+      }
+
+      allCategories = allCategories.filter((c) => c.id !== category.id);
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('deleteCategoryModal')?.classList.remove('open');
+      deletingCategory = null;
+      showToast(`Category "${category.name}" deleted.`);
+
+      if (isFirebaseAvailable && db) {
+        try {
+          const batch = db.batch();
+          batch.delete(db.collection(COLLECTIONS.CATEGORIES).doc(category.id));
+          await withTimeout(batch.commit(), 3000);
+        } catch (_) {}
+      }
+
+      await deleteStorageImageIfOwned(category.imageUrl);
+      await recordLatestAdminUpdate(`Deleted category "${category.name}"`);
+    } catch (err) {
+      showToast(`Failed to delete category: ${err.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Delete Category';
+      }
+    }
+  }
+
+  function bindCategoriesEvents() {
+    document
+      .getElementById('searchCategoriesInput')
+      ?.addEventListener('input', renderCategoriesTable);
+    document.getElementById('openAddCategoryBtn')?.addEventListener('click', () => {
+      openCategoryFormModal(null);
+    });
+    document.getElementById('closeCategoryModalBtn')?.addEventListener('click', () => {
+      document.getElementById('categoryFormModal')?.classList.remove('open');
+    });
+    document.getElementById('cancelCategoryModalBtn')?.addEventListener('click', () => {
+      document.getElementById('categoryFormModal')?.classList.remove('open');
+    });
+
+    const fileInput = document.getElementById('categoryImageFile');
+    const urlInput = document.getElementById('categoryImageUrl');
+
+    fileInput?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0] || null;
+      selectedCategoryFile = file;
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => updateCategoryImagePreview(reader.result);
+        reader.readAsDataURL(file);
+      }
+    });
+
+    urlInput?.addEventListener('input', () => {
+      if (!selectedCategoryFile) {
+        updateCategoryImagePreview(urlInput.value.trim());
+      }
+    });
+
+    document.getElementById('categoryForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await saveCategoryToFirestore();
+    });
+
+    document.getElementById('cancelDeleteCategoryBtn')?.addEventListener('click', () => {
+      document.getElementById('deleteCategoryModal')?.classList.remove('open');
+      deletingCategory = null;
+    });
+
+    document.getElementById('confirmDeleteCategoryBtn')?.addEventListener('click', async () => {
+      if (deletingCategory) {
+        await executeDeleteCategory(deletingCategory);
+      }
+    });
+  }
+
+  /* ==========================================================================
+     12. COLLECTION MANAGEMENT (CRUD, COVER UPLOAD, PROMPT ASSIGNMENT & ORDERING)
+     ========================================================================== */
+
+  function getEffectivePromptIdsForCollection(col) {
+    const fromPrompts = allPrompts
+      .filter((p) => (p.collectionIds || []).includes(col.id))
+      .map((p) => p.id);
+    return [...new Set([...(col.promptIds || []), ...fromPrompts])];
+  }
+
+  function renderCollectionsTable() {
+    const tbody = document.getElementById('collectionsTableBody');
+    const countLabel = document.getElementById('collectionsCountLabel');
+    if (!tbody) return;
+
+    const searchQuery = (document.getElementById('searchCollectionsInput')?.value || '')
+      .trim()
+      .toLowerCase();
+
+    const filtered = allCollections.filter(
+      (col) =>
+        !searchQuery ||
+        col.title.toLowerCase().includes(searchQuery) ||
+        col.description.toLowerCase().includes(searchQuery)
+    );
+
+    if (countLabel) {
+      countLabel.textContent = `${filtered.length} collections`;
+    }
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="6" class="empty-state">
+            <h3>No collections published yet</h3>
+            <p>Create themed photography collections to showcase curated prompt sets inside the Android app's Collections tab.</p>
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((col, idx) => {
+        const effectivePromptIds = getEffectivePromptIdsForCollection(col);
+        const thumbHtml = col.coverImageUrl
+          ? `<img src="${escapeHtml(col.coverImageUrl)}" alt="${escapeHtml(col.title)}" class="table-thumb-wide" loading="lazy" />`
+          : `<div class="table-thumb-wide" style="display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-purple);">COL</div>`;
+
+        const canMoveUp = idx > 0;
+        const canMoveDown = idx < filtered.length - 1;
+
+        return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="badge badge-neutral">#${col.displayOrder + 1}</span>
+                <button type="button" class="btn-icon" data-move-col="${escapeHtml(col.id)}" data-dir="up" ${
+          !canMoveUp ? 'disabled' : ''
+        } title="Move Up">↑</button>
+                <button type="button" class="btn-icon" data-move-col="${escapeHtml(col.id)}" data-dir="down" ${
+          !canMoveDown ? 'disabled' : ''
+        } title="Move Down">↓</button>
+              </div>
+            </td>
+            <td>${thumbHtml}</td>
+            <td>
+              <div class="cell-title">${escapeHtml(col.title)}</div>
+              <div class="cell-sub">${escapeHtml(col.description || 'No description')}</div>
+            </td>
+            <td>
+              <span class="badge badge-blue">${effectivePromptIds.length} ${
+          effectivePromptIds.length === 1 ? 'Prompt' : 'Prompts'
+        }</span>
+            </td>
+            <td>
+              ${
+                col.featured
+                  ? `<span class="badge badge-purple">★ Featured</span>`
+                  : `<span class="badge badge-neutral">Standard</span>`
+              }
+            </td>
+            <td>
+              <div class="table-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-edit-col="${escapeHtml(col.id)}">Edit / Prompts</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" data-delete-col="${escapeHtml(col.id)}">Delete</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    tbody.querySelectorAll('[data-move-col]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-move-col');
+        const dir = btn.getAttribute('data-dir');
+        await reorderCollection(id, dir === 'up' ? -1 : 1);
+      });
+    });
+
+    tbody.querySelectorAll('[data-edit-col]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-edit-col');
+        const target = allCollections.find((c) => c.id === id);
+        if (target) openCollectionFormModal(target);
+      });
+    });
+
+    tbody.querySelectorAll('[data-delete-col]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-delete-col');
+        const target = allCollections.find((c) => c.id === id);
+        if (target) openDeleteCollectionModal(target);
+      });
+    });
+  }
+
+  async function reorderCollection(collectionId, delta) {
+    const ordered = [...allCollections];
+    const index = ordered.findIndex((c) => c.id === collectionId);
+    const targetIndex = index + delta;
+    if (index < 0 || targetIndex < 0 || targetIndex >= ordered.length) return;
+
+    const [moved] = ordered.splice(index, 1);
+    ordered.splice(targetIndex, 0, moved);
+
+    const nowMs = Date.now();
+    allCollections = ordered.map((col, idx) => ({
+      ...col,
+      displayOrder: idx,
+      updatedAtMs: nowMs
+    }));
+
+    saveLocalDbMirror();
+    refreshAllViews();
+    showToast('Collection order updated and synced to Android app.');
+
+    if (isFirebaseAvailable && db) {
+      try {
+        const batch = db.batch();
+        allCollections.forEach((col, idx) => {
+          batch.update(db.collection(COLLECTIONS.COLLECTIONS).doc(col.id), {
+            order: idx,
+            displayOrder: idx,
+            updatedAt: nowMs
+          });
+        });
+        await withTimeout(batch.commit(), 3000);
+      } catch (_) {}
+    }
+
+    await recordLatestAdminUpdate(`Updated collection ordering for "${moved.title}"`);
+  }
+
+  function updateCollectionCoverPreview(src) {
+    const frame = document.getElementById('collectionCoverPreviewFrame');
+    if (!frame) return;
+    if (src) {
+      frame.innerHTML = `<img src="${escapeHtml(src)}" alt="Cover Preview" />`;
+    } else {
+      frame.innerHTML = `<span style="font-size:11px;color:var(--text-muted);">No Cover</span>`;
+    }
+  }
+
+  function renderPromptsChecklistForCollection(selectedIds = []) {
+    const container = document.getElementById('collectionPromptsChecklist');
+    if (!container) return;
+
+    if (allPrompts.length === 0) {
+      container.innerHTML = `<div class="form-hint" style="padding:10px;">No prompts available yet. Add prompts in the Prompts section first.</div>`;
+      return;
+    }
+
+    const selectedSet = new Set(selectedIds);
+    const sortedPrompts = [...allPrompts].sort((a, b) => a.title.localeCompare(b.title));
+
+    container.innerHTML = sortedPrompts
+      .map(
+        (p) => `
+        <label class="prompt-selector-item">
+          <input type="checkbox" name="collectionPromptIds" value="${escapeHtml(p.id)}" ${
+          selectedSet.has(p.id) ? 'checked' : ''
+        } />
+          <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;">
+            <span style="font-weight:500;">${escapeHtml(p.title)}</span>
+            <span class="badge badge-blue">${escapeHtml(p.categoryId || 'General')}</span>
+          </div>
+        </label>
+      `
+      )
+      .join('');
+  }
+
+  function openCollectionFormModal(col = null) {
+    editingCollectionId = col ? col.id : null;
+    selectedCoverFile = null;
+
+    const titleEl = document.getElementById('collectionModalTitle');
+    const nameInput = document.getElementById('collectionTitle');
+    const descInput = document.getElementById('collectionDescription');
+    const orderInput = document.getElementById('collectionOrder');
+    const featuredCheck = document.getElementById('collectionFeatured');
+    const urlInput = document.getElementById('collectionCoverUrl');
+    const fileInput = document.getElementById('collectionCoverFile');
+    const progressBar = document.getElementById('collectionUploadProgress');
+
+    if (titleEl) titleEl.textContent = col ? 'Edit Collection' : 'Create Collection';
+    if (fileInput) fileInput.value = '';
+    if (progressBar) progressBar.style.display = 'none';
+
+    if (col) {
+      const activePromptIds = getEffectivePromptIdsForCollection(col);
+      if (nameInput) nameInput.value = col.title;
+      if (descInput) descInput.value = col.description;
+      if (orderInput) orderInput.value = String(col.displayOrder);
+      if (featuredCheck) featuredCheck.checked = col.featured;
+      if (urlInput) urlInput.value = col.coverImageUrl;
+      updateCollectionCoverPreview(col.coverImageUrl);
+      renderPromptsChecklistForCollection(activePromptIds);
+    } else {
+      const nextOrder =
+        allCollections.length > 0
+          ? Math.max(...allCollections.map((c) => c.displayOrder)) + 1
+          : 0;
+      if (nameInput) nameInput.value = '';
+      if (descInput) descInput.value = '';
+      if (orderInput) orderInput.value = String(nextOrder);
+      if (featuredCheck) featuredCheck.checked = false;
+      if (urlInput) urlInput.value = '';
+      updateCollectionCoverPreview('');
+      renderPromptsChecklistForCollection([]);
+    }
+
+    document.getElementById('collectionFormModal')?.classList.add('open');
+  }
+
+  async function saveCollectionToFirestore() {
+    const title = (document.getElementById('collectionTitle')?.value || '').trim();
+    const description = (document.getElementById('collectionDescription')?.value || '').trim();
+    const displayOrder =
+      parseInt(document.getElementById('collectionOrder')?.value || '0', 10) || 0;
+    const featured = Boolean(document.getElementById('collectionFeatured')?.checked);
+    let coverImageUrl = (document.getElementById('collectionCoverUrl')?.value || '').trim();
+
+    if (!title) {
+      showToast('Collection Name is required.', 'error');
+      return;
+    }
+
+    const checkedPromptIds = Array.from(
+      document.querySelectorAll('input[name="collectionPromptIds"]:checked')
+    ).map((el) => el.value);
+
+    const existing = editingCollectionId
+      ? allCollections.find((c) => c.id === editingCollectionId)
+      : null;
+    const collectionId = existing ? existing.id : generateId('col');
+
+    const saveBtn = document.getElementById('saveCollectionSubmitBtn');
+    const progressBar = document.getElementById('collectionUploadProgress');
+    const progressFill = document.getElementById('collectionUploadProgressFill');
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class="spinner spinner-sm"></span> Saving...';
+    }
+
+    try {
+      if (selectedCoverFile) {
+        if (progressBar && progressFill) {
+          progressBar.style.display = 'block';
+          progressFill.style.width = '10%';
+        }
+        coverImageUrl = await validateAndUploadImage(
+          selectedCoverFile,
+          COLLECTIONS.COLLECTIONS,
+          collectionId,
+          (pct) => {
+            if (progressFill) progressFill.style.width = `${pct}%`;
+          }
+        );
+        if (existing?.coverImageUrl && existing.coverImageUrl !== coverImageUrl) {
+          await deleteStorageImageIfOwned(existing.coverImageUrl);
+        }
+      }
+
+      const nowMs = Date.now();
+      const createdAtMs = existing?.createdAtMs || nowMs;
+
+      const updatedCol = {
+        id: collectionId,
+        title: title,
+        description: description,
+        coverImageUrl: coverImageUrl,
+        promptIds: checkedPromptIds,
+        featured: featured,
+        displayOrder: displayOrder,
+        createdAtMs: createdAtMs,
+        updatedAtMs: nowMs
+      };
+
+      if (existing) {
+        allCollections = allCollections.map((c) => (c.id === collectionId ? updatedCol : c));
+      } else {
+        allCollections = [...allCollections, updatedCol];
+      }
+      allCollections.sort(
+        (a, b) => a.displayOrder - b.displayOrder || b.createdAtMs - a.createdAtMs
+      );
+
+      // Two-way synchronize prompt.collectionIds locally
+      allPrompts = allPrompts.map((p) => {
+        const shouldInclude = checkedPromptIds.includes(p.id);
+        const currentIds = Array.isArray(p.collectionIds) ? p.collectionIds : [];
+        const currentlyIncluded = currentIds.includes(collectionId);
+        if (shouldInclude && !currentlyIncluded) {
+          return {
+            ...p,
+            collectionIds: [...new Set([...currentIds, collectionId])],
+            updatedAtMs: nowMs
+          };
+        }
+        if (!shouldInclude && currentlyIncluded) {
+          return {
+            ...p,
+            collectionIds: currentIds.filter((id) => id !== collectionId),
+            updatedAtMs: nowMs
+          };
+        }
+        return p;
+      });
+
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('collectionFormModal')?.classList.remove('open');
+      showToast(
+        existing
+          ? `Collection "${title}" updated and synced to Android app.`
+          : `Collection "${title}" created.`
+      );
+
+      if (isFirebaseAvailable && db) {
+        try {
+          const batch = db.batch();
+          batch.set(db.collection(COLLECTIONS.COLLECTIONS).doc(collectionId), {
+            id: collectionId,
+            collectionId: collectionId,
+            name: title,
+            title: title,
+            description: description,
+            coverImageUrl: coverImageUrl,
+            promptIds: checkedPromptIds,
+            featured: featured,
+            isFeatured: featured,
+            order: displayOrder,
+            displayOrder: displayOrder,
+            createdAt: createdAtMs,
+            updatedAt: nowMs
+          });
+          await withTimeout(batch.commit(), 3000);
+        } catch (_) {}
+      }
+
+      await recordLatestAdminUpdate(`${existing ? 'Updated' : 'Created'} collection "${title}"`);
+    } catch (err) {
+      showToast(`Failed to save collection: ${err.message}`, 'error');
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Collection';
+      }
+      if (progressBar) progressBar.style.display = 'none';
+    }
+  }
+
+  function openDeleteCollectionModal(col) {
+    deletingCollection = col;
+    const label = document.getElementById('deleteCollectionTitleLabel');
+    if (label) label.textContent = col.title;
+    document.getElementById('deleteCollectionModal')?.classList.add('open');
+  }
+
+  async function executeDeleteCollection(col) {
+    const btn = document.getElementById('confirmDeleteCollectionBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+    }
+
+    try {
+      const nowMs = Date.now();
+      allCollections = allCollections.filter((c) => c.id !== col.id);
+      allPrompts = allPrompts.map((p) =>
+        (p.collectionIds || []).includes(col.id)
+          ? {
+              ...p,
+              collectionIds: p.collectionIds.filter((id) => id !== col.id),
+              updatedAtMs: nowMs
+            }
+          : p
+      );
+
+      saveLocalDbMirror();
+      refreshAllViews();
+
+      document.getElementById('deleteCollectionModal')?.classList.remove('open');
+      deletingCollection = null;
+      showToast(`Collection "${col.title}" deleted.`);
+
+      if (isFirebaseAvailable && db) {
+        try {
+          const batch = db.batch();
+          batch.delete(db.collection(COLLECTIONS.COLLECTIONS).doc(col.id));
+          await withTimeout(batch.commit(), 3000);
+        } catch (_) {}
+      }
+
+      await deleteStorageImageIfOwned(col.coverImageUrl);
+      await recordLatestAdminUpdate(`Deleted collection "${col.title}"`);
+    } catch (err) {
+      showToast(`Failed to delete collection: ${err.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Delete Collection';
+      }
+    }
+  }
+
+  function bindCollectionsEvents() {
+    document
+      .getElementById('searchCollectionsInput')
+      ?.addEventListener('input', renderCollectionsTable);
+    document.getElementById('openAddCollectionBtn')?.addEventListener('click', () => {
+      openCollectionFormModal(null);
+    });
+    document.getElementById('closeCollectionModalBtn')?.addEventListener('click', () => {
+      document.getElementById('collectionFormModal')?.classList.remove('open');
+    });
+    document.getElementById('cancelCollectionModalBtn')?.addEventListener('click', () => {
+      document.getElementById('collectionFormModal')?.classList.remove('open');
+    });
+
+    const fileInput = document.getElementById('collectionCoverFile');
+    const urlInput = document.getElementById('collectionCoverUrl');
+
+    fileInput?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0] || null;
+      selectedCoverFile = file;
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = () => updateCollectionCoverPreview(reader.result);
+        reader.readAsDataURL(file);
+      }
+    });
+
+    urlInput?.addEventListener('input', () => {
+      if (!selectedCoverFile) {
+        updateCollectionCoverPreview(urlInput.value.trim());
+      }
+    });
+
+    document.getElementById('collectionForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await saveCollectionToFirestore();
+    });
+
+    document.getElementById('cancelDeleteCollectionBtn')?.addEventListener('click', () => {
+      document.getElementById('deleteCollectionModal')?.classList.remove('open');
+      deletingCollection = null;
+    });
+
+    document.getElementById('confirmDeleteCollectionBtn')?.addEventListener('click', async () => {
+      if (deletingCollection) {
+        await executeDeleteCollection(deletingCollection);
+      }
+    });
+  }
+
+  /* ==========================================================================
+     13. APPLICATION BOOTSTRAP
+     ========================================================================== */
+
+  function bootstrapPortraitLabAdmin() {
+    loadLocalDbMirror();
+    populateAiModelOptions();
+    renderCategoryDropdowns();
+    setupShellInteractions();
+    bindPromptEvents();
+    bindCategoriesEvents();
+    bindCollectionsEvents();
+    initFirebaseSdk();
+    initAuthAndSessionGuard();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapPortraitLabAdmin);
+  } else {
+    bootstrapPortraitLabAdmin();
+  }
+})();

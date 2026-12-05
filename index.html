@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PortraitLab Admin</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23438FF5'/%3E%3Cstop offset='100%25' stop-color='%238975EF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='%23fff' font-family='Georgia,serif' font-weight='700' font-size='28'%3EPL%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Auth Verification Loading Screen (hidden by default so local file:// loads immediately) -->
+  <div id="authLoadingScreen" class="auth-loading-screen hidden">
+    <div class="spinner"></div>
+    <span style="font-size:13px;color:var(--text-secondary);">Verifying administrator privileges...</span>
+  </div>
+
+  <!-- ========================================================================
+       1. ADMIN LOGIN VIEW
+       ======================================================================== -->
+  <main id="loginView" class="login-page">
+    <section class="login-shell" aria-label="Administrator Login">
+      <div class="login-brand">
+        <div class="brand-mark login-brand-logo" aria-hidden="true">PL</div>
+        <div>
+          <h1 class="login-brand-title">PortraitLab Admin</h1>
+          <span class="login-brand-badge">Studio Console</span>
+        </div>
+      </div>
+
+      <h2 class="login-heading">Administrator Sign In</h2>
+      <p class="login-subtext">
+        Sign in with your authorized Firebase Authentication credentials to manage prompts, categories, and collections.
+      </p>
+
+      <div class="security-notice">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+        <div>
+          Restricted to the authorized administrator account (<strong>gokuls1819@gmail.com</strong>). Unauthorized access is blocked by Firebase Security Rules.
+        </div>
+      </div>
+
+      <div id="loginErrorBanner" class="alert-banner" role="alert"></div>
+
+      <form id="adminLoginForm" novalidate>
+        <div class="form-group" style="margin-bottom:14px;">
+          <label for="adminEmail" class="form-label">Administrator Email</label>
+          <input
+            type="email"
+            id="adminEmail"
+            class="form-control"
+            value="gokuls1819@gmail.com"
+            placeholder="gokuls1819@gmail.com"
+            autocomplete="email"
+            required
+          />
+        </div>
+
+        <div class="form-group" style="margin-bottom:20px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <label for="adminPassword" class="form-label">Password</label>
+            <button
+              type="button"
+              id="resetPasswordBtn"
+              style="background:none;border:none;color:var(--accent-blue);font-size:12px;font-weight:600;cursor:pointer;"
+            >
+              Reset Password
+            </button>
+          </div>
+          <input
+            type="password"
+            id="adminPassword"
+            class="form-control"
+            placeholder="Enter your administrator password (min. 6 characters)"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+
+        <button type="submit" id="loginSubmitBtn" class="btn btn-primary" style="width:100%;padding:10px 16px;">
+          Sign In to Admin Dashboard
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- ========================================================================
+       2. ADMIN APPLICATION SHELL (Sidebar + Dashboard + CRUD Views)
+       ======================================================================== -->
+  <div id="adminAppShell" class="admin-layout hidden">
+    <div id="sidebarOverlay" class="sidebar-overlay"></div>
+
+    <!-- Sidebar Navigation -->
+    <aside id="adminSidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-mark sidebar-logo" aria-hidden="true">PL</div>
+        <div class="sidebar-brand-text">
+          <span class="sidebar-brand-name">PortraitLab</span>
+          <span class="sidebar-brand-tag">Admin Console</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Main Navigation">
+        <div class="sidebar-section-label">Overview</div>
+        <button type="button" class="nav-link active" data-nav="dashboard">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+          <span>Dashboard</span>
+        </button>
+
+        <div class="sidebar-section-label" style="margin-top:10px;">Content Management</div>
+        <button type="button" class="nav-link" data-nav="prompts">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+          <span>Prompts</span>
+        </button>
+
+        <button type="button" class="nav-link" data-nav="categories">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+          </svg>
+          <span>Categories</span>
+        </button>
+
+        <button type="button" class="nav-link" data-nav="collections">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Collections</span>
+        </button>
+
+        <button type="button" class="nav-link" data-nav="featured">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          <span>Featured Prompts</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-profile-summary">
+          <div class="admin-avatar">G</div>
+          <div class="admin-meta">
+            <div class="admin-role-label">Authorized Admin</div>
+            <div id="sidebarAdminEmail" class="admin-email-label">gokuls1819@gmail.com</div>
+          </div>
+        </div>
+        <button type="button" id="signOutBtn" class="btn btn-outline btn-sm" style="width:100%;">
+          Sign Out
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Wrapper -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="mobileMenuBtn" class="mobile-menu-btn" aria-label="Open navigation">
+            ☰
+          </button>
+          <h1 id="topbarPageTitle" class="page-title">Dashboard Overview</h1>
+        </div>
+        <div class="topbar-right">
+          <div class="sync-pill" title="Connected to Cloud Firestore (potraitlab-ceed6)">
+            <span class="sync-dot"></span>
+            <span>Live Android App Sync</span>
+          </div>
+          <button type="button" id="topbarNewPromptBtn" class="btn btn-primary btn-sm">+ New Prompt</button>
+        </div>
+      </header>
+
+      <main class="content-container">
+        <!-- ==================================================================
+             VIEW A: DASHBOARD OVERVIEW
+             ================================================================== -->
+        <section id="view-dashboard" class="view-section active" aria-label="Dashboard Overview">
+          <!-- Real-Time Firestore Statistics Strip -->
+          <div class="metrics-strip" aria-label="Database Statistics">
+            <div class="metric-cell">
+              <span class="metric-label">Total Prompts</span>
+              <span id="statTotalPrompts" class="metric-value">0</span>
+              <span class="metric-sub">Published in Cloud Firestore</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Total Categories</span>
+              <span id="statTotalCategories" class="metric-value">0</span>
+              <span class="metric-sub">Active Explore filter chips</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Total Collections</span>
+              <span id="statTotalCollections" class="metric-value">0</span>
+              <span class="metric-sub">Curated editorial sets</span>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-label">Featured Prompts</span>
+              <span id="statFeaturedPrompts" class="metric-value" style="color:var(--accent-purple);">0</span>
+              <span class="metric-sub">Highlighted on Android Explore</span>
+            </div>
+          </div>
+
+          <!-- Recently Added Prompts Table -->
+          <section class="table-panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Recently Added Prompts</h2>
+                <p style="font-size:12px;color:var(--text-secondary);">
+                  Real-time stream of prompts synchronized with the PortraitLab Android application
+                </p>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" data-goto-view="prompts">
+                View All Prompts
+              </button>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:62px;">Image</th>
+                    <th>Prompt Title</th>
+                    <th>Category</th>
+                    <th>AI Model</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody id="recentPromptsTableBody">
+                  <tr>
+                    <td colspan="6" class="empty-state">Loading real-time prompts from Firestore...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Two-Column Grid: Featured Prompt Management + Quick Actions & Latest Updates -->
+          <div class="split-grid">
+            <section class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Featured Prompt Ordering (Android Explore Carousel)</h2>
+                  <p style="font-size:12px;color:var(--text-secondary);">
+                    Reorder or remove featured prompts displayed first in the Android app
+                  </p>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" data-goto-view="featured">
+                  Manage Featured
+                </button>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:65px;">Order</th>
+                      <th>Prompt</th>
+                      <th style="width:95px;">Move</th>
+                      <th style="text-align:right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="featuredOrderingTableBody">
+                    <tr>
+                      <td colspan="4" class="empty-state" style="padding:20px;">Loading featured prompts...</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <div style="display:flex;flex-direction:column;gap:22px;">
+              <section class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Quick Actions</h2>
+                </div>
+                <div class="panel-body">
+                  <div class="quick-actions-list">
+                    <button type="button" id="quickAddPromptBtn" class="btn btn-primary">Add Prompt</button>
+                    <button type="button" class="btn btn-purple" data-goto-view="categories">Manage Categories</button>
+                    <button type="button" class="btn btn-outline" data-goto-view="collections">Manage Collections</button>
+                    <button type="button" class="btn btn-outline" data-goto-view="prompts">Search Prompts</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Latest Updates</h2>
+                </div>
+                <div class="panel-body" style="padding-top:8px;padding-bottom:8px;">
+                  <div id="latestUpdatesList" class="activity-list">
+                    <div class="empty-state" style="padding:20px;">Listening for real-time updates...</div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================================================================
+             VIEW B: PROMPT MANAGEMENT
+             ================================================================== -->
+        <section id="view-prompts" class="view-section" aria-label="Prompt Management">
+          <div class="section-header">
+            <div class="section-heading-group">
+              <h2>Prompt Library</h2>
+              <p>Add, edit, preview, feature, and delete AI portrait prompts synchronized with the Android app.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <span id="promptsCountLabel" style="font-size:12.5px;color:var(--text-secondary);">0 prompts</span>
+              <button type="button" id="openAddPromptBtn" class="btn btn-primary">+ Add Prompt</button>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  type="search"
+                  id="searchPromptsInput"
+                  placeholder="Search prompts by title, model, or tags..."
+                />
+              </div>
+
+              <select id="filterCategorySelect" class="select-control" aria-label="Filter by category">
+                <option value="ALL">All Categories</option>
+              </select>
+
+              <select id="sortPromptsSelect" class="select-control" aria-label="Sort prompts">
+                <option value="newest">Sort: Newest First</option>
+                <option value="oldest">Sort: Oldest First</option>
+                <option value="featured">Sort: Featured Order</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-panel">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:62px;">Preview</th>
+                    <th>Title &amp; Tags</th>
+                    <th>Category</th>
+                    <th>AI Model</th>
+                    <th>Featured</th>
+                    <th>Metrics &amp; Date</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="promptsTableBody">
+                  <tr>
+                    <td colspan="7" class="empty-state">Loading prompts from Cloud Firestore...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================================================================
+             VIEW C: CATEGORY MANAGEMENT
+             ================================================================== -->
+        <section id="view-categories" class="view-section" aria-label="Category Management">
+          <div class="section-header">
+            <div class="section-heading-group">
+              <h2>Photography Categories</h2>
+              <p>Manage Explore filter chips, category descriptions, thumbnails, and assigned prompt counts.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <span id="categoriesCountLabel" style="font-size:12.5px;color:var(--text-secondary);">0 categories</span>
+              <button type="button" id="openAddCategoryBtn" class="btn btn-primary">+ Add Category</button>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  type="search"
+                  id="searchCategoriesInput"
+                  placeholder="Search categories by name or description..."
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="table-panel">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:62px;">Thumbnail</th>
+                    <th>Category Name &amp; Description</th>
+                    <th>Assigned Prompts</th>
+                    <th>Last Updated</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="categoriesTableBody">
+                  <tr>
+                    <td colspan="5" class="empty-state">Loading categories from Cloud Firestore...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================================================================
+             VIEW D: COLLECTION MANAGEMENT
+             ================================================================== -->
+        <section id="view-collections" class="view-section" aria-label="Collection Management">
+          <div class="section-header">
+            <div class="section-heading-group">
+              <h2>Curated Collections</h2>
+              <p>Create themed collections, upload cover art, assign prompts, and control display order.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <span id="collectionsCountLabel" style="font-size:12.5px;color:var(--text-secondary);">0 collections</span>
+              <button type="button" id="openAddCollectionBtn" class="btn btn-primary">+ Create Collection</button>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  type="search"
+                  id="searchCollectionsInput"
+                  placeholder="Search collections by title or description..."
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="table-panel">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:140px;">Display Order</th>
+                    <th style="width:84px;">Cover</th>
+                    <th>Collection Name &amp; Description</th>
+                    <th>Prompts</th>
+                    <th>Status</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="collectionsTableBody">
+                  <tr>
+                    <td colspan="6" class="empty-state">Loading collections from Cloud Firestore...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================================================================
+             VIEW E: FEATURED PROMPT MANAGEMENT
+             ================================================================== -->
+        <section id="view-featured" class="view-section" aria-label="Featured Prompt Management">
+          <div class="section-header">
+            <div class="section-heading-group">
+              <h2>Featured Prompt Management</h2>
+              <p>Mark prompts as Featured, remove featured status, and control their priority order in the Android Explore screen.</p>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <select id="featuredCandidateSelect" class="select-control" style="min-width:260px;flex:1;max-width:440px;">
+                <option value="">Select a prompt to mark as Featured...</option>
+              </select>
+              <button type="button" id="addFeaturedCandidateBtn" class="btn btn-purple">
+                ★ Mark Selected Prompt as Featured
+              </button>
+            </div>
+          </div>
+
+          <div class="table-panel">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:80px;">Priority</th>
+                    <th style="width:62px;">Image</th>
+                    <th>Prompt Title &amp; Description</th>
+                    <th>Category</th>
+                    <th>AI Model</th>
+                    <th style="width:110px;">Reorder</th>
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="featuredSectionTableBody">
+                  <tr>
+                    <td colspan="7" class="empty-state">Loading featured prompts...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       3. MODALS & CONFIRMATION DIALOGS
+       ======================================================================== -->
+
+  <!-- Add / Edit Prompt Form Modal -->
+  <div id="promptFormModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="promptModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="promptModalTitle" class="modal-title">Add New Prompt</h2>
+        <button type="button" id="closePromptModalBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+
+      <form id="promptForm" novalidate>
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label for="promptTitle" class="form-label">Prompt Title *</label>
+              <input
+                type="text"
+                id="promptTitle"
+                class="form-control"
+                placeholder="e.g., Golden Hour Coastal Portrait"
+                required
+              />
+            </div>
+
+            <div class="form-group">
+              <label for="promptCategory" class="form-label">Category *</label>
+              <select id="promptCategory" class="form-control" required></select>
+            </div>
+
+            <div class="form-group">
+              <label for="promptAiModel" class="form-label">AI Model *</label>
+              <select id="promptAiModel" class="form-control" required></select>
+            </div>
+
+            <div class="form-group full-width">
+              <label for="promptDescription" class="form-label">Short Description</label>
+              <input
+                type="text"
+                id="promptDescription"
+                class="form-control"
+                placeholder="Brief editorial summary shown on cards (e.g., 85mm f/1.4 natural sunset rim light)"
+              />
+            </div>
+
+            <div class="form-group full-width">
+              <label for="promptFullText" class="form-label">Full AI Generation Prompt *</label>
+              <textarea
+                id="promptFullText"
+                class="form-control"
+                placeholder="Enter the complete AI generation prompt that users will copy in the PortraitLab Android app..."
+                required
+              ></textarea>
+            </div>
+
+            <!-- Image Upload Interface (Firebase Storage) or URL -->
+            <div class="form-group full-width">
+              <label class="form-label">Preview Image (Upload to Firebase Storage or Image URL)</label>
+              <div class="image-upload-box">
+                <div id="promptImagePreviewFrame" class="image-preview-frame">
+                  <span style="font-size:11px;color:var(--text-muted);">No Image</span>
+                </div>
+                <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
+                  <input
+                    type="file"
+                    id="promptImageFile"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    class="form-control"
+                    style="padding:6px;"
+                  />
+                  <input
+                    type="url"
+                    id="promptImageUrl"
+                    class="form-control"
+                    placeholder="Or paste an existing image URL (https://...)"
+                  />
+                  <span class="form-hint">
+                    Supported: JPG, PNG, WebP, GIF (max 10 MB). Uploaded directly to Firebase Storage.
+                  </span>
+                  <div id="promptUploadProgress" class="upload-progress-bar">
+                    <div id="promptUploadProgressFill" class="upload-progress-fill"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group full-width">
+              <label for="promptTags" class="form-label">Tags (comma-separated)</label>
+              <input
+                type="text"
+                id="promptTags"
+                class="form-control"
+                placeholder="4:5, 85mm, studio lighting, editorial, bokeh"
+              />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Featured Status</label>
+              <label class="checkbox-row" style="margin-top:6px;">
+                <input type="checkbox" id="promptFeatured" />
+                <span>Mark as Featured on Android Explore</span>
+              </label>
+            </div>
+
+            <div class="form-group">
+              <label for="promptFeaturedOrder" class="form-label">Featured Order Priority</label>
+              <input
+                type="number"
+                id="promptFeaturedOrder"
+                class="form-control"
+                min="0"
+                value="0"
+              />
+              <span class="form-hint">Lower numbers appear first in the Featured carousel (0 = first).</span>
+            </div>
+
+            <div class="form-group full-width">
+              <label class="form-label">Assign to Collections</label>
+              <div id="promptCollectionsChecklist" class="prompt-selector-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="previewBeforePublishBtn" class="btn btn-outline">
+            Preview Before Publishing
+          </button>
+          <button type="button" id="cancelPromptModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="savePromptSubmitBtn" class="btn btn-primary">Save Prompt</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Preview Prompt Modal -->
+  <div id="promptPreviewModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title">Prompt Preview (Android App View)</h2>
+        <button type="button" id="closePreviewModalBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div id="promptPreviewModalBody" class="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" id="dismissPreviewModalBtn" class="btn btn-primary">Close Preview</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Prompt Confirmation Modal -->
+  <div id="deletePromptModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h2 class="modal-title">Delete Prompt</h2>
+      </div>
+      <div class="modal-body">
+        <p>
+          Are you sure you want to permanently delete
+          <strong id="deletePromptTitleLabel">this prompt</strong>?
+        </p>
+        <p style="font-size:12.5px;color:var(--text-secondary);">
+          This will immediately remove the prompt from Cloud Firestore, unassign it from all collections, delete its Firebase Storage image, and remove it from the PortraitLab Android application.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancelDeletePromptBtn" class="btn btn-outline">Cancel</button>
+        <button type="button" id="confirmDeletePromptBtn" class="btn btn-danger">Delete Prompt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Category Modal -->
+  <div id="categoryFormModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="categoryModalTitle">
+    <div class="modal-dialog modal-sm" style="max-width:540px;">
+      <div class="modal-header">
+        <h2 id="categoryModalTitle" class="modal-title">Add Category</h2>
+        <button type="button" id="closeCategoryModalBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+
+      <form id="categoryForm" novalidate>
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="categoryName" class="form-label">Category Name *</label>
+            <input
+              type="text"
+              id="categoryName"
+              class="form-control"
+              placeholder="e.g., Portrait, Cinematic, Editorial, Fashion"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="categoryDescription" class="form-label">Description</label>
+            <textarea
+              id="categoryDescription"
+              class="form-control"
+              placeholder="Describe the photographic style or lighting of this category..."
+              style="min-height:76px;"
+            ></textarea>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Category Thumbnail (Firebase Storage Upload or URL)</label>
+            <div class="image-upload-box">
+              <div id="categoryImagePreviewFrame" class="image-preview-frame">
+                <span style="font-size:11px;color:var(--text-muted);">No Image</span>
+              </div>
+              <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
+                <input
+                  type="file"
+                  id="categoryImageFile"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  class="form-control"
+                  style="padding:6px;"
+                />
+                <input
+                  type="url"
+                  id="categoryImageUrl"
+                  class="form-control"
+                  placeholder="Or paste thumbnail URL (https://...)"
+                />
+                <div id="categoryUploadProgress" class="upload-progress-bar">
+                  <div id="categoryUploadProgressFill" class="upload-progress-fill"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelCategoryModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="saveCategorySubmitBtn" class="btn btn-primary">Save Category</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Category Confirmation & Accidental Deletion Protection Modal -->
+  <div id="deleteCategoryModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-sm" style="max-width:480px;">
+      <div class="modal-header">
+        <h2 class="modal-title">Delete Category</h2>
+      </div>
+      <div class="modal-body">
+        <p>
+          Are you sure you want to delete category
+          <strong id="deleteCategoryNameLabel">this category</strong>?
+        </p>
+
+        <!-- Warning Box displayed when category contains prompts -->
+        <div
+          id="categoryHasPromptsWarningBox"
+          style="display:none;background:var(--warning-soft);border:1px solid rgba(217,119,6,0.35);border-radius:10px;padding:14px;"
+        >
+          <div style="font-weight:700;color:var(--warning);margin-bottom:6px;">
+            Warning: Category Contains Assigned Prompts
+          </div>
+          <p style="font-size:12.5px;color:var(--text-primary);margin-bottom:10px;">
+            There are currently <strong id="categoryAssignedPromptCount">0</strong> prompt(s) assigned to this category. Choose a category below to reassign those prompts before deleting:
+          </p>
+
+          <div class="form-group" style="margin-bottom:10px;">
+            <label for="reassignCategorySelect" class="form-label">Reassign Prompts To</label>
+            <select id="reassignCategorySelect" class="form-control"></select>
+          </div>
+
+          <label class="checkbox-row" style="font-size:12.5px;">
+            <input type="checkbox" id="confirmForceDeleteCategoryCheck" />
+            <span>I understand and confirm reassigning these prompts and deleting this category.</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="cancelDeleteCategoryBtn" class="btn btn-outline">Cancel</button>
+        <button type="button" id="confirmDeleteCategoryBtn" class="btn btn-danger">Delete Category</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Edit Collection Modal -->
+  <div id="collectionFormModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="collectionModalTitle" class="modal-title">Create Collection</h2>
+        <button type="button" id="closeCollectionModalBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+
+      <form id="collectionForm" novalidate>
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label for="collectionTitle" class="form-label">Collection Name *</label>
+              <input
+                type="text"
+                id="collectionTitle"
+                class="form-control"
+                placeholder="e.g., Beach &amp; Sunset Photography"
+                required
+              />
+            </div>
+
+            <div class="form-group full-width">
+              <label for="collectionDescription" class="form-label">Description</label>
+              <textarea
+                id="collectionDescription"
+                class="form-control"
+                placeholder="Describe this collection for users browsing the Android Collections tab..."
+                style="min-height:74px;"
+              ></textarea>
+            </div>
+
+            <div class="form-group">
+              <label for="collectionOrder" class="form-label">Display Order</label>
+              <input
+                type="number"
+                id="collectionOrder"
+                class="form-control"
+                min="0"
+                value="0"
+              />
+              <span class="form-hint">Lower numbers appear first in the Android Collections tab.</span>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Featured Collection</label>
+              <label class="checkbox-row" style="margin-top:8px;">
+                <input type="checkbox" id="collectionFeatured" />
+                <span>Mark collection as Featured</span>
+              </label>
+            </div>
+
+            <div class="form-group full-width">
+              <label class="form-label">Collection Cover Image (Firebase Storage Upload or URL)</label>
+              <div class="image-upload-box">
+                <div id="collectionCoverPreviewFrame" class="image-preview-frame">
+                  <span style="font-size:11px;color:var(--text-muted);">No Cover</span>
+                </div>
+                <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
+                  <input
+                    type="file"
+                    id="collectionCoverFile"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    class="form-control"
+                    style="padding:6px;"
+                  />
+                  <input
+                    type="url"
+                    id="collectionCoverUrl"
+                    class="form-control"
+                    placeholder="Or paste cover image URL (https://...)"
+                  />
+                  <div id="collectionUploadProgress" class="upload-progress-bar">
+                    <div id="collectionUploadProgressFill" class="upload-progress-fill"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group full-width">
+              <label class="form-label">Add or Remove Prompts in This Collection</label>
+              <div id="collectionPromptsChecklist" class="prompt-selector-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="cancelCollectionModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="saveCollectionSubmitBtn" class="btn btn-primary">Save Collection</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Collection Confirmation Modal -->
+  <div id="deleteCollectionModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h2 class="modal-title">Delete Collection</h2>
+      </div>
+      <div class="modal-body">
+        <p>
+          Are you sure you want to delete collection
+          <strong id="deleteCollectionTitleLabel">this collection</strong>?
+        </p>
+        <p style="font-size:12.5px;color:var(--text-secondary);">
+          Prompts inside this collection will remain in your library, and the collection will be removed immediately from the PortraitLab Android application.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancelDeleteCollectionBtn" class="btn btn-outline">Cancel</button>
+        <button type="button" id="confirmDeleteCollectionBtn" class="btn btn-danger">Delete Collection</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Firebase v10 Compat SDKs & Application Script (works on local file://, localhost, and GitHub Pages without ES module CORS errors) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
