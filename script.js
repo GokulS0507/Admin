@@ -498,25 +498,6 @@
     };
     saveLocalDbMirror();
     renderLatestUpdatesFeed();
-
-    if (isFirebaseAvailable && db) {
-      try {
-        const settingsRef = db.collection(COLLECTIONS.APP_SETTINGS).doc('general');
-        await withTimeout(
-          settingsRef.set(
-            {
-              settingId: 'general',
-              lastUpdatedMessage: summaryText,
-              updatedAt: nowMs
-            },
-            { merge: true }
-          ),
-          2500
-        );
-      } catch (_) {
-        // Non-fatal
-      }
-    }
   }
 
   /* ==========================================================================
@@ -944,22 +925,7 @@
         () => {}
       );
 
-      // 4. AppSettings listener
-      const unsubSettings = db
-        .collection(COLLECTIONS.APP_SETTINGS)
-        .doc('general')
-        .onSnapshot(
-          (docSnap) => {
-            if (docSnap.exists) {
-              appSettingsDoc = docSnap.data();
-              saveLocalDbMirror();
-              renderLatestUpdatesFeed();
-            }
-          },
-          () => {}
-        );
-
-      activeListeners.push(unsubPrompts, unsubCategories, unsubCollections, unsubSettings);
+      activeListeners.push(unsubPrompts, unsubCategories, unsubCollections);
     } catch (_) {
       // Continue with local mirror
     }
@@ -1213,18 +1179,6 @@
             updatedAt: nowMs
           });
         });
-
-        const settingsRef = db.collection(COLLECTIONS.APP_SETTINGS).doc('general');
-        batch.set(
-          settingsRef,
-          {
-            settingId: 'general',
-            featuredPromptIds: reordered.map((p) => p.id),
-            lastUpdatedMessage: `Updated featured prompt order for "${moved.title}"`,
-            updatedAt: nowMs
-          },
-          { merge: true }
-        );
         await withTimeout(batch.commit(), 3000);
       } catch (_) {}
     }
