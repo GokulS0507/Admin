@@ -15,6 +15,8 @@
 (function () {
   'use strict';
 
+  window.__PORTRAITLAB_ADMIN_V3__ = true;
+
   /* ==========================================================================
      1. FIREBASE CONFIGURATION & CONSTANTS
      ========================================================================== */
@@ -92,6 +94,8 @@
     updatedAt: Date.now()
   };
   let activeListeners = [];
+  let lastListenerAuthUid = '__UNINITIALIZED__';
+  let activeGenderFilter = 'ALL';
 
   let selectedPromptFile = null;
   let editingPromptId = null;
@@ -215,6 +219,34 @@
      4. LOCAL DATABASE MIRROR & CLOUD FIRESTORE SYNC HELPERS
      ========================================================================== */
 
+  function sanitizeFirestoreValue(val) {
+    if (val === null || val === undefined) return val;
+    if (typeof val === 'number' || typeof val === 'string' || typeof val === 'boolean') {
+      return val;
+    }
+    if (typeof val.toMillis === 'function') {
+      return val.toMillis();
+    }
+    if (typeof val === 'object' && typeof val.seconds === 'number') {
+      return val.seconds * 1000;
+    }
+    if (Array.isArray(val)) {
+      return val.map(sanitizeFirestoreValue);
+    }
+    if (typeof val === 'object') {
+      const out = {};
+      Object.keys(val).forEach((k) => {
+        if (k === 'rawFirestoreData') return;
+        const v = val[k];
+        if (typeof v !== 'function') {
+          out[k] = sanitizeFirestoreValue(v);
+        }
+      });
+      return out;
+    }
+    return undefined;
+  }
+
   function loadLocalDbMirror() {
     // Purge legacy mirror key that previously seeded default categories
     safeStorageRemove(LOCAL_STORAGE_KEYS.LEGACY_DB_MIRROR);
@@ -223,7 +255,17 @@
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
-        allPrompts = Array.isArray(parsed.prompts) ? parsed.prompts : [];
+        allPrompts = Array.isArray(parsed.prompts)
+          ? parsed.prompts
+              .map((item, idx) =>
+                normalizePromptObject(
+                  item,
+                  'firestore',
+                  item?.id || item?.promptId || item?.documentId || `prompt_${idx}`
+                )
+              )
+              .filter((item) => item && item.id)
+          : [];
         allCategories = Array.isArray(parsed.categories) ? parsed.categories : [];
         allCollections = Array.isArray(parsed.collections) ? parsed.collections : [];
         if (parsed.appSettings) {
@@ -244,7 +286,13 @@
           ? parsedArchive.prompts
           : [];
         archivedJsonPrompts = list
-          .map((item) => normalizePromptObject(item, 'json'))
+          .map((item, idx) =>
+            normalizePromptObject(
+              item,
+              'json',
+              item?.id || item?.promptId || item?.documentId || `archive_${idx}`
+            )
+          )
           .filter((item) => item && item.id && item.title);
       } catch (_) {
         archivedJsonPrompts = [];
@@ -295,16 +343,32 @@
       String(d.gender || '').trim() ||
       (isLegacyGenderCat ? (rawCat.toLowerCase() === 'women' ? 'Women' : 'Men') : 'Men');
     const resolvedCategory = isLegacyGenderCat ? 'Portrait' : rawCat || 'Portrait';
-    const createdMs = toEpochMillis(d.createdAtMs ?? d.createdAt) || Date.now();
+    const createdMs =
+      toEpochMillis(d.createdAtMs ?? d.createdAt ?? d.createdTimestamp) || Date.now();
     const updatedMs = toEpochMillis(d.updatedAtMs ?? d.updatedAt) || createdMs;
-    const rawCopy = { ...d };
-    delete rawCopy.rawFirestoreData;
+
+    const cleanRaw = sanitizeFirestoreValue(d) || {};
+    delete cleanRaw.rawFirestoreData;
+
+    const tagsArray = Array.isArray(d.tags)
+      ? d.tags.map((t) => String(t).trim()).filter(Boolean)
+      : typeof d.tags === 'string' && d.tags.trim()
+      ? d.tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : [];
+
+    const fullText = String(
+      d.promptText || d.fullPrompt || d.prompt || d.description || ''
+    ).trim();
 
     return {
-      ...rawCopy,
+      ...cleanRaw,
       id: resolvedId,
       promptId: resolvedId,
-      title: String(d.title || 'Untitled Prompt').trim(),
+      documentId: resolvedId,
+      title: String(d.title || d.name || 'Untitled Prompt').trim(),
       description: String(d.description || '').trim(),
       categoryId: resolvedCategory,
       category: resolvedCategory,
@@ -315,16 +379,14 @@
         ? [String(d.collectionId)]
         : [],
       aiModel: String(d.aiModel || d.model || 'Midjourney v6.1').trim(),
-      promptText: String(d.promptText || d.fullPrompt || '').trim(),
-      fullPrompt: String(d.fullPrompt || d.promptText || '').trim(),
-      imageUrl: String(d.imageUrl || d.previewImageUrl || '').trim(),
-      previewImageUrl: String(d.previewImageUrl || d.imageUrl || '').trim(),
+      promptText: fullText,
+      fullPrompt: fullText,
+      imageUrl: String(d.imageUrl || d.previewImageUrl || d.thumbnailUrl || '').trim(),
+      previewImageUrl: String(d.previewImageUrl || d.imageUrl || d.thumbnailUrl || '').trim(),
       featured: Boolean(d.featured ?? d.isFeatured),
       isFeatured: Boolean(d.isFeatured ?? d.featured),
       featuredOrder: typeof d.featuredOrder === 'number' ? d.featuredOrder : 0,
-      tags: Array.isArray(d.tags)
-        ? d.tags.map((t) => String(t).trim()).filter(Boolean)
-        : [],
+      tags: tagsArray,
       views: Number(d.views ?? d.viewCount ?? 0),
       viewCount: Number(d.viewCount ?? d.views ?? 0),
       copies: Number(d.copies ?? d.copyCount ?? 0),
@@ -333,8 +395,7 @@
       createdAtMs: createdMs,
       updatedAt: updatedMs,
       updatedAtMs: updatedMs,
-      source: source,
-      rawFirestoreData: rawCopy
+      source: source
     };
   }
 
@@ -638,6 +699,13 @@
 
     document.getElementById('adminSidebar')?.classList.remove('open');
     document.getElementById('sidebarOverlay')?.classList.remove('open');
+
+    if (validKey === 'prompts') {
+      renderPromptsTable();
+      if (isFirebaseAvailable && db && allPrompts.length === 0) {
+        fetchFirestoreCollectionsOnce();
+      }
+    }
   }
 
   function setupShellInteractions() {
@@ -696,7 +764,7 @@
      7. ADMIN AUTHENTICATION & AUTHORIZATION
      ========================================================================== */
 
-  function enterAuthorizedAdminState(email) {
+  function enterAuthorizedAdminState(email, forceFirestoreRestart = false) {
     const loginView = document.getElementById('loginView');
     const adminAppShell = document.getElementById('adminAppShell');
     const loadingOverlay = document.getElementById('authLoadingScreen');
@@ -718,7 +786,7 @@
     loadingOverlay?.classList.add('hidden');
 
     refreshAllViews();
-    startRealtimeFirestoreSync();
+    startRealtimeFirestoreSync(forceFirestoreRestart);
   }
 
   function enterLoggedOutState() {
@@ -770,7 +838,7 @@
     if (isFirebaseAvailable && auth) {
       auth.onAuthStateChanged(async (user) => {
         if (user && isAuthorizedAdminUser(user)) {
-          enterAuthorizedAdminState(user.email);
+          enterAuthorizedAdminState(user.email, true);
           return;
         }
         if (user && !isAuthorizedAdminUser(user)) {
@@ -887,7 +955,7 @@
         }
 
         if (passwordInput) passwordInput.value = '';
-        enterAuthorizedAdminState(AUTHORIZED_ADMIN_EMAIL);
+        enterAuthorizedAdminState(AUTHORIZED_ADMIN_EMAIL, true);
         showToast('Signed in to PortraitLab Admin Dashboard.');
       } catch (err) {
         showError(err?.message || 'Authentication failed. Please try again.');
@@ -938,34 +1006,138 @@
       } catch (_) {}
     });
     activeListeners = [];
+    lastListenerAuthUid = '__UNINITIALIZED__';
   }
 
-  function startRealtimeFirestoreSync() {
-    if (!isFirebaseAvailable || !db || activeListeners.length > 0) return;
+  function applyPromptsSnapshotDocs(docs, isFromCache = false) {
+    const remotePrompts = docs
+      .map((docSnap) =>
+        normalizePromptObject(docSnap.data(), 'firestore', docSnap.id)
+      )
+      .filter(Boolean);
+
+    // Prevent an initial empty local IndexedDB cache snapshot from wiping out loaded prompts
+    if (remotePrompts.length === 0 && isFromCache && allPrompts.length > 0) {
+      return;
+    }
+
+    allPrompts = remotePrompts;
+    const liveIdSet = new Set(allPrompts.map((p) => p.id));
+    Array.from(selectedPromptIds).forEach((id) => {
+      if (!liveIdSet.has(id)) {
+        selectedPromptIds.delete(id);
+      }
+    });
+    saveLocalDbMirror();
+    refreshAllViews();
+  }
+
+  async function fetchFirestoreCollectionsOnce() {
+    if (!isFirebaseAvailable || !db) return;
+    try {
+      const promptsSnap = await withTimeout(
+        db.collection(COLLECTIONS.PROMPTS).get(),
+        5000,
+        'Prompts fetch timeout'
+      );
+      if (promptsSnap && Array.isArray(promptsSnap.docs)) {
+        applyPromptsSnapshotDocs(
+          promptsSnap.docs,
+          Boolean(promptsSnap.metadata && promptsSnap.metadata.fromCache)
+        );
+      }
+    } catch (_) {}
+
+    try {
+      const categoriesSnap = await withTimeout(
+        db.collection(COLLECTIONS.CATEGORIES).get(),
+        5000,
+        'Categories fetch timeout'
+      );
+      if (categoriesSnap && Array.isArray(categoriesSnap.docs)) {
+        const remoteCategories = categoriesSnap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: d.id || d.categoryId || docSnap.id,
+              name: d.name || d.categoryName || '',
+              description: d.description || '',
+              imageUrl: d.thumbnailUrl || d.imageUrl || '',
+              promptCount: Number(d.promptCount || 0),
+              createdAtMs: toEpochMillis(d.createdAt),
+              updatedAtMs: toEpochMillis(d.updatedAt) || toEpochMillis(d.createdAt)
+            };
+          })
+          .filter((c) => c.name)
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        if (remoteCategories.length > 0 || !categoriesSnap.metadata?.fromCache) {
+          allCategories = remoteCategories;
+          saveLocalDbMirror();
+          refreshAllViews();
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const collectionsSnap = await withTimeout(
+        db.collection(COLLECTIONS.COLLECTIONS).get(),
+        5000,
+        'Collections fetch timeout'
+      );
+      if (collectionsSnap && Array.isArray(collectionsSnap.docs)) {
+        const remoteCollections = collectionsSnap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: d.id || d.collectionId || docSnap.id,
+              title: d.name || d.title || '',
+              description: d.description || '',
+              coverImageUrl: d.coverImageUrl || '',
+              promptIds: Array.isArray(d.promptIds) ? d.promptIds : [],
+              featured: Boolean(d.featured ?? d.isFeatured),
+              displayOrder: Number(d.order ?? d.displayOrder ?? 0),
+              createdAtMs: toEpochMillis(d.createdAt),
+              updatedAtMs: toEpochMillis(d.updatedAt) || toEpochMillis(d.createdAt)
+            };
+          })
+          .filter((col) => col.title)
+          .sort((a, b) => a.displayOrder - b.displayOrder || b.createdAtMs - a.createdAtMs);
+
+        if (remoteCollections.length > 0 || !collectionsSnap.metadata?.fromCache) {
+          allCollections = remoteCollections;
+          saveLocalDbMirror();
+          refreshAllViews();
+        }
+      }
+    } catch (_) {}
+  }
+
+  function startRealtimeFirestoreSync(forceRestart = false) {
+    if (!isFirebaseAvailable || !db) return;
+
+    const currentUid = auth?.currentUser?.uid || null;
+    if (forceRestart || currentUid !== lastListenerAuthUid) {
+      stopRealtimeFirestoreSync();
+    }
+    if (activeListeners.length > 0) return;
+
+    lastListenerAuthUid = currentUid;
+    fetchFirestoreCollectionsOnce();
 
     try {
       // 1. Prompts listener
       const unsubPrompts = db.collection(COLLECTIONS.PROMPTS).onSnapshot(
         (snapshot) => {
-          const remotePrompts = snapshot.docs
-            .map((docSnap) =>
-              normalizePromptObject(docSnap.data(), 'firestore', docSnap.id)
-            )
-            .filter(Boolean);
-
-          allPrompts = remotePrompts;
-          // Prune any selected IDs that no longer exist in Firestore
-          const liveIdSet = new Set(allPrompts.map((p) => p.id));
-          Array.from(selectedPromptIds).forEach((id) => {
-            if (!liveIdSet.has(id)) {
-              selectedPromptIds.delete(id);
-            }
-          });
-          saveLocalDbMirror();
-          refreshAllViews();
+          applyPromptsSnapshotDocs(
+            snapshot.docs,
+            Boolean(snapshot.metadata && snapshot.metadata.fromCache)
+          );
         },
         () => {
-          // Silently continue using local mirror if Firestore rules block or offline
+          // Clear dead listeners so next auth event or retry can re-subscribe
+          stopRealtimeFirestoreSync();
+          fetchFirestoreCollectionsOnce();
         }
       );
 
@@ -988,6 +1160,9 @@
             .filter((c) => c.name)
             .sort((a, b) => a.name.localeCompare(b.name));
 
+          if (remoteCategories.length === 0 && snapshot.metadata?.fromCache && allCategories.length > 0) {
+            return;
+          }
           allCategories = remoteCategories;
           saveLocalDbMirror();
           refreshAllViews();
@@ -1016,6 +1191,9 @@
             .filter((col) => col.title)
             .sort((a, b) => a.displayOrder - b.displayOrder || b.createdAtMs - a.createdAtMs);
 
+          if (remoteCollections.length === 0 && snapshot.metadata?.fromCache && allCollections.length > 0) {
+            return;
+          }
           allCollections = remoteCollections;
           saveLocalDbMirror();
           refreshAllViews();
@@ -1025,7 +1203,7 @@
 
       activeListeners.push(unsubPrompts, unsubCategories, unsubCollections);
     } catch (_) {
-      // Continue with local mirror
+      stopRealtimeFirestoreSync();
     }
   }
 
@@ -1362,8 +1540,6 @@
     ).join('');
   }
 
-  let activeGenderFilter = 'ALL';
-
   function updateQuickGenderFilterButtons(activeVal) {
     document.querySelectorAll('[data-gender-filter]').forEach((btn) => {
       const gender = btn.getAttribute('data-gender-filter') || '';
@@ -1468,10 +1644,7 @@
     if (sourceFilter === 'FIRESTORE') {
       sourcePool = allPrompts.map((p) => ({ ...p, source: 'firestore' }));
     } else if (sourceFilter === 'JSON') {
-      const firestoreIds = new Set(allPrompts.map((p) => p.id));
-      sourcePool = archivedJsonPrompts
-        .filter((p) => !firestoreIds.has(p.id))
-        .map((p) => ({ ...p, source: 'json' }));
+      sourcePool = archivedJsonPrompts.map((p) => ({ ...p, source: 'json' }));
     } else {
       sourcePool = getCombinedPromptsUnique();
     }
@@ -1536,10 +1709,7 @@
     const archiveBtn = document.getElementById('archiveSelectedPromptsBtn');
     const pageCheckbox = document.getElementById('selectAllPageCheckbox');
 
-    const firestoreIdsSet = new Set(allPrompts.map((p) => p.id));
-    const uniqueArchivedOnlyCount = archivedJsonPrompts.filter(
-      (p) => p && p.id && !firestoreIdsSet.has(p.id)
-    ).length;
+    const totalArchiveCount = archivedJsonPrompts.filter((p) => p && p.id).length;
 
     if (totalBadge) {
       totalBadge.textContent = `Firestore Prompts: ${allPrompts.length}`;
@@ -1548,7 +1718,7 @@
       selectedBadge.textContent = `Selected: ${selectedPromptIds.size}`;
     }
     if (archivedBadge) {
-      archivedBadge.textContent = `Local JSON Archive: ${uniqueArchivedOnlyCount}`;
+      archivedBadge.textContent = `Local JSON Archive: ${totalArchiveCount}`;
     }
 
     const verified = isCurrentSelectionExportVerified();
@@ -1562,10 +1732,14 @@
     }
 
     if (exportBtn) {
-      exportBtn.disabled = selectedPromptIds.size === 0;
+      exportBtn.disabled = false;
+      exportBtn.classList.toggle('btn-unready', selectedPromptIds.size === 0);
+      exportBtn.setAttribute('aria-disabled', selectedPromptIds.size === 0 ? 'true' : 'false');
     }
     if (archiveBtn) {
-      archiveBtn.disabled = !verified;
+      archiveBtn.disabled = false;
+      archiveBtn.classList.toggle('btn-unready', !verified);
+      archiveBtn.setAttribute('aria-disabled', !verified ? 'true' : 'false');
       archiveBtn.title = verified
         ? `Archive and delete ${selectedPromptIds.size} exported prompt(s) from Firestore`
         : 'Export the current selection to JSON first before archiving from Firestore';
@@ -2398,40 +2572,75 @@
       showToast(`Export failed: ${err.message}`, 'error');
     } finally {
       if (exportBtn) {
-        exportBtn.disabled = selectedPromptIds.size === 0;
+        exportBtn.disabled = false;
         exportBtn.textContent = 'Export Selected to JSON';
+      }
+      updateMigrationToolbarState();
+    }
+  }
+
+  function refreshArchiveModalState() {
+    const countLabel = document.getElementById('archiveSelectedCountLabel');
+    const backupLabel = document.getElementById('archiveBackupStatusLabel');
+    const backupBtn = document.getElementById('downloadArchiveBackupBtn');
+    const confirmBtn = document.getElementById('confirmArchivePromptsBtn');
+    const verified = isCurrentSelectionExportVerified();
+
+    if (countLabel) {
+      countLabel.textContent = String(selectedPromptIds.size);
+    }
+    if (verified && lastVerifiedExport) {
+      if (backupLabel) {
+        backupLabel.textContent = `${lastVerifiedExport.filename} (${lastVerifiedExport.exportedCount} prompt(s) verified)`;
+        backupLabel.style.color = 'var(--success)';
+      }
+      if (backupBtn) {
+        backupBtn.textContent = 'Download Backup JSON Copy';
+        backupBtn.className = 'btn btn-outline btn-sm';
+      }
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Archive & Delete Selected';
+      }
+    } else {
+      if (backupLabel) {
+        backupLabel.textContent =
+          'Export required — click "1. Export Selected to JSON Now" below to create and verify the JSON backup before deleting from Firestore.';
+        backupLabel.style.color = 'var(--danger)';
+      }
+      if (backupBtn) {
+        backupBtn.textContent = '1. Export Selected to JSON Now';
+        backupBtn.className = 'btn btn-purple btn-sm';
+      }
+      if (confirmBtn) {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Archive & Delete Selected (Export Required First)';
       }
     }
   }
 
   function openArchivePromptsModal() {
-    if (!isCurrentSelectionExportVerified()) {
+    if (selectedPromptIds.size === 0) {
       showToast(
-        'Please export the currently selected prompts to JSON first before archiving and deleting from Firestore.',
+        'Please select at least one Firestore prompt (using the checkboxes or "Select All") before archiving.',
         'warning'
       );
       return;
     }
 
-    const countLabel = document.getElementById('archiveSelectedCountLabel');
-    const backupLabel = document.getElementById('archiveBackupStatusLabel');
-    const resultBox = document.getElementById('archiveResultBox');
-    const confirmBtn = document.getElementById('confirmArchivePromptsBtn');
+    if (!isCurrentSelectionExportVerified()) {
+      showToast(
+        'Safety requirement: export your selected prompts to JSON first to unlock Firestore deletion.',
+        'warning'
+      );
+    }
 
-    if (countLabel) {
-      countLabel.textContent = String(selectedPromptIds.size);
-    }
-    if (backupLabel && lastVerifiedExport) {
-      backupLabel.textContent = `${lastVerifiedExport.filename} (${lastVerifiedExport.exportedCount} prompts verified)`;
-    }
+    const resultBox = document.getElementById('archiveResultBox');
     if (resultBox) {
       resultBox.style.display = 'none';
     }
-    if (confirmBtn) {
-      confirmBtn.disabled = false;
-      confirmBtn.textContent = 'Archive & Delete Selected';
-    }
 
+    refreshArchiveModalState();
     document.getElementById('archivePromptsModal')?.classList.add('open');
     syncModalBodyScrollLock();
   }
@@ -2612,10 +2821,7 @@
         );
       }
 
-      const existingIds = new Set([
-        ...allPrompts.map((p) => p.id),
-        ...archivedJsonPrompts.map((p) => p.id)
-      ]);
+      const existingArchiveIds = new Set(archivedJsonPrompts.map((p) => p.id));
       const seenInFileIds = new Set();
 
       const validNewPrompts = [];
@@ -2630,19 +2836,22 @@
         }
 
         const item = rawItems[i];
-        const normalized = normalizePromptObject(item, 'json');
+        const normalized = normalizePromptObject(
+          item,
+          'json',
+          item?.id || item?.promptId || item?.documentId || ''
+        );
         if (
           !normalized ||
           !normalized.id ||
           !normalized.title ||
-          normalized.title === 'Untitled Prompt' ||
-          !(normalized.promptText || normalized.fullPrompt || normalized.description)
+          normalized.title === 'Untitled Prompt'
         ) {
           invalidCount++;
           continue;
         }
 
-        if (existingIds.has(normalized.id) || seenInFileIds.has(normalized.id)) {
+        if (existingArchiveIds.has(normalized.id) || seenInFileIds.has(normalized.id)) {
           duplicateIds.push(normalized.id);
           continue;
         }
@@ -2678,7 +2887,7 @@
           statusMsgEl.textContent =
             rawItems.length === 0
               ? 'The selected JSON file contains 0 prompt records.'
-              : `No new prompts to import (${duplicateIds.length} duplicate ID(s) skipped, ${invalidCount} invalid record(s)).`;
+              : `No new prompts to import (${duplicateIds.length} duplicate ID(s) already in Local JSON Archive were skipped, ${invalidCount} invalid record(s)).`;
         }
       }
     } catch (err) {
@@ -2701,12 +2910,9 @@
     }
 
     const { filename, validPrompts, duplicateCount } = pendingJsonImportPayload;
-    const existingIds = new Set([
-      ...allPrompts.map((p) => p.id),
-      ...archivedJsonPrompts.map((p) => p.id)
-    ]);
+    const existingArchiveIds = new Set(archivedJsonPrompts.map((p) => p.id));
 
-    const deduplicatedNew = validPrompts.filter((p) => !existingIds.has(p.id));
+    const deduplicatedNew = validPrompts.filter((p) => !existingArchiveIds.has(p.id));
     archivedJsonPrompts = [...archivedJsonPrompts, ...deduplicatedNew];
     saveArchivedJsonPromptsMirror();
     refreshAllViews();
@@ -2779,20 +2985,35 @@
 
     // Migration selection & action buttons
     document.getElementById('selectAllPromptsBtn')?.addEventListener('click', () => {
+      const sourceSelect = document.getElementById('filterPromptSourceSelect');
+      if (sourceSelect && sourceSelect.value === 'JSON' && allPrompts.length > 0) {
+        sourceSelect.value = 'ALL';
+      }
       const displayedFirestore = getFilteredAndSortedPrompts().filter(
         (p) => p.source !== 'json'
       );
       if (displayedFirestore.length === 0) {
+        if (isFirebaseAvailable && db && allPrompts.length === 0) {
+          fetchFirestoreCollectionsOnce();
+        }
         showToast('No Firestore prompts match the current filter to select.', 'warning');
         return;
       }
       displayedFirestore.forEach((p) => selectedPromptIds.add(p.id));
       renderPromptsTable();
+      showToast(
+        `Selected ${displayedFirestore.length} prompt(s) (${selectedPromptIds.size} total selected).`
+      );
     });
 
     document.getElementById('deselectAllPromptsBtn')?.addEventListener('click', () => {
+      if (selectedPromptIds.size === 0) {
+        showToast('No prompts are currently selected.', 'warning');
+        return;
+      }
       selectedPromptIds.clear();
       renderPromptsTable();
+      showToast('Cleared prompt selection.');
     });
 
     document.getElementById('selectAllPageCheckbox')?.addEventListener('change', (e) => {
@@ -2826,14 +3047,17 @@
       document.getElementById('archivePromptsModal')?.classList.remove('open');
       syncModalBodyScrollLock();
     });
-    document.getElementById('downloadArchiveBackupBtn')?.addEventListener('click', () => {
-      if (lastVerifiedExport && lastVerifiedExport.jsonString) {
+    document.getElementById('downloadArchiveBackupBtn')?.addEventListener('click', async () => {
+      if (isCurrentSelectionExportVerified() && lastVerifiedExport?.jsonString) {
         triggerUtf8JsonDownload(
           lastVerifiedExport.jsonString,
           lastVerifiedExport.filename || `prompts_archive_${formatArchiveDateStamp()}.json`
         );
+      } else if (selectedPromptIds.size > 0) {
+        await exportSelectedPromptsToJson();
+        refreshArchiveModalState();
       } else {
-        showToast('No backup JSON available in current session.', 'warning');
+        showToast('No prompts selected to export.', 'warning');
       }
     });
     document
@@ -3819,6 +4043,7 @@
      ========================================================================== */
 
   function bootstrapPortraitLabAdmin() {
+    initFirebaseSdk();
     loadLocalDbMirror();
     populateAiModelOptions();
     renderCategoryDropdowns();
@@ -3827,7 +4052,8 @@
     bindPromptEvents();
     bindCategoriesEvents();
     bindCollectionsEvents();
-    initFirebaseSdk();
+    refreshAllViews();
+    startRealtimeFirestoreSync();
     initAuthAndSessionGuard();
   }
 
