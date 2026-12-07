@@ -968,6 +968,7 @@ body.modal-open {
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  max-height: calc(90vh - 58px);
   overflow: hidden;
   margin: 0;
 }
@@ -1006,6 +1007,7 @@ body.modal-open {
   padding: 20px 22px;
   flex: 1 1 auto;
   min-height: 0;
+  max-height: calc(90vh - 132px);
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -1014,6 +1016,10 @@ body.modal-open {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
 }
 
 .modal-footer {
@@ -1395,5 +1401,9 @@ tr.row-selected td {
   font-size: 17px;
   font-weight: 700;
   color: var(--text-primary);
+}
+
+.btn.btn-unready {
+  opacity: 0.78;
 }
 
