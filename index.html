@@ -345,6 +345,12 @@
                 <option value="ALL">All Categories</option>
               </select>
 
+              <select id="filterPromptSourceSelect" class="select-control" aria-label="Filter by prompt source">
+                <option value="ALL">Source: Firestore + JSON</option>
+                <option value="FIRESTORE">Source: Firestore Only</option>
+                <option value="JSON">Source: Local JSON Archive</option>
+              </select>
+
               <select id="sortPromptsSelect" class="select-control" aria-label="Sort prompts">
                 <option value="newest">Sort: Newest First</option>
                 <option value="oldest">Sort: Oldest First</option>
@@ -354,10 +360,43 @@
           </div>
 
           <div class="table-panel">
+            <div class="migration-toolbar" aria-label="Firestore to JSON Prompt Migration Controls">
+              <div class="migration-stats">
+                <span id="migrationTotalPromptsBadge" class="badge badge-neutral">Firestore Prompts: 0</span>
+                <span id="migrationSelectedCountBadge" class="badge badge-blue">Selected: 0</span>
+                <span id="migrationArchivedCountBadge" class="badge badge-purple">Local JSON Archive: 0</span>
+                <span id="migrationExportStatusBadge" class="badge badge-green" style="display:none;">JSON Export Verified</span>
+              </div>
+              <div class="migration-actions">
+                <button type="button" id="selectAllPromptsBtn" class="btn btn-outline btn-sm">Select All</button>
+                <button type="button" id="deselectAllPromptsBtn" class="btn btn-outline btn-sm">Deselect All</button>
+                <button type="button" id="exportSelectedJsonBtn" class="btn btn-purple btn-sm" disabled>Export Selected to JSON</button>
+                <button
+                  type="button"
+                  id="archiveSelectedPromptsBtn"
+                  class="btn btn-danger-ghost btn-sm"
+                  disabled
+                  title="Export the current selection to JSON before archiving from Firestore"
+                >
+                  Archive Selected Prompts
+                </button>
+                <button type="button" id="openImportJsonModalBtn" class="btn btn-outline btn-sm">Import JSON</button>
+              </div>
+            </div>
+
             <div class="table-responsive">
               <table class="data-table">
                 <thead>
                   <tr>
+                    <th style="width:42px;text-align:center;">
+                      <input
+                        type="checkbox"
+                        id="selectAllPageCheckbox"
+                        class="prompt-select-checkbox"
+                        title="Select or deselect filtered Firestore prompts"
+                        aria-label="Select or deselect filtered Firestore prompts"
+                      />
+                    </th>
                     <th style="width:62px;">Preview</th>
                     <th>Title &amp; Tags</th>
                     <th>Category</th>
@@ -369,7 +408,7 @@
                 </thead>
                 <tbody id="promptsTableBody">
                   <tr>
-                    <td colspan="7" class="empty-state">Loading prompts from Cloud Firestore...</td>
+                    <td colspan="8" class="empty-state">Loading prompts from Cloud Firestore...</td>
                   </tr>
                 </tbody>
               </table>
@@ -934,6 +973,119 @@
       <div class="modal-footer">
         <button type="button" id="cancelDeleteCollectionBtn" class="btn btn-outline">Cancel</button>
         <button type="button" id="confirmDeleteCollectionBtn" class="btn btn-danger">Delete Collection</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Archive Selected Prompts Confirmation Modal -->
+  <div id="archivePromptsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="archivePromptsModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="archivePromptsModalTitle" class="modal-title">Archive &amp; Delete Selected Prompts from Firestore</h2>
+        <button type="button" id="closeArchivePromptsModalBtn" class="btn-icon" aria-label="Close modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>
+          You are about to archive and delete
+          <strong id="archiveSelectedCountLabel">0</strong> explicitly selected prompt(s) from the Cloud Firestore
+          <code>prompts</code> collection.
+        </p>
+        <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:12px 14px;font-size:12.5px;color:var(--text-secondary);display:flex;flex-direction:column;gap:6px;">
+          <div>
+            <strong>Verified JSON Backup:</strong>
+            <span id="archiveBackupStatusLabel">Export verified in current session</span>
+          </div>
+          <div>
+            <strong>Safety Guarantees:</strong>
+            Only the selected prompt documents will be removed from Firestore and retained in the local JSON archive. Unselected prompts, user accounts, favourites, profiles, collections, and Firebase Storage preview images will NOT be deleted.
+          </div>
+          <div style="margin-top:4px;">
+            <button type="button" id="downloadArchiveBackupBtn" class="btn btn-outline btn-sm">Download Backup JSON Copy</button>
+          </div>
+        </div>
+
+        <div id="archiveResultBox" style="display:none;border:1px solid var(--border-color);border-radius:var(--radius-sm);padding:12px 14px;">
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px;" id="archiveResultHeading">Deletion Summary</div>
+          <div class="migration-summary-grid">
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Selected</div>
+              <div class="migration-summary-value" id="archiveResultSelectedCount">0</div>
+            </div>
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Deleted from Firestore</div>
+              <div class="migration-summary-value" id="archiveResultSuccessCount" style="color:var(--success);">0</div>
+            </div>
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Failed Deletions</div>
+              <div class="migration-summary-value" id="archiveResultFailedCount" style="color:var(--danger);">0</div>
+            </div>
+          </div>
+          <p id="archiveResultMessage" style="font-size:12.5px;color:var(--text-secondary);margin-top:10px;"></p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancelArchivePromptsBtn" class="btn btn-outline">Cancel</button>
+        <button type="button" id="confirmArchivePromptsBtn" class="btn btn-danger">Archive &amp; Delete Selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import JSON Archive Modal -->
+  <div id="importJsonModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="importJsonModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="importJsonModalTitle" class="modal-title">Import Archived Prompts JSON</h2>
+        <button type="button" id="closeImportJsonModalBtn" class="btn-icon" aria-label="Close modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group full-width">
+          <label class="form-label" for="importJsonFileInput">Select Exported JSON Archive File (UTF-8)</label>
+          <input
+            type="file"
+            id="importJsonFileInput"
+            accept=".json,application/json"
+            class="form-control"
+          />
+          <span class="form-hint">
+            Supports exported <code>prompts_archive_YYYY-MM-DD.json</code> files. Original prompt IDs, categories, Men/Women filters, AI models, image URLs, tags, and timestamps are preserved.
+          </span>
+        </div>
+
+        <div id="importJsonSummaryPanel" style="display:none;flex-direction:column;gap:12px;">
+          <div style="font-size:13px;font-weight:600;color:var(--text-primary);">Pre-Import Validation Summary</div>
+          <div class="migration-summary-grid">
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Total in File</div>
+              <div class="migration-summary-value" id="importSummaryTotal">0</div>
+            </div>
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">New Valid Prompts</div>
+              <div class="migration-summary-value" id="importSummaryValid" style="color:var(--success);">0</div>
+            </div>
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Duplicate IDs Skipped</div>
+              <div class="migration-summary-value" id="importSummaryDuplicates" style="color:var(--warning);">0</div>
+            </div>
+            <div class="migration-summary-item">
+              <div class="migration-summary-label">Invalid Skipped</div>
+              <div class="migration-summary-value" id="importSummaryInvalid" style="color:var(--danger);">0</div>
+            </div>
+          </div>
+          <div id="importJsonStatusMessage" style="font-size:12.5px;color:var(--text-secondary);background:var(--bg-subtle);padding:10px 12px;border-radius:var(--radius-sm);border:1px solid var(--border-color);"></div>
+        </div>
+
+        <div style="border-top:1px solid var(--border-color);padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--text-secondary);">
+            Need the unified <code>prompts_archive.json</code> file for bundling in the Android app?
+          </div>
+          <button type="button" id="downloadCombinedArchiveBtn" class="btn btn-outline btn-sm">
+            Download prompts_archive.json
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="cancelImportJsonBtn" class="btn btn-outline">Cancel</button>
+        <button type="button" id="confirmImportJsonBtn" class="btn btn-primary" disabled>Complete JSON Import</button>
       </div>
     </div>
   </div>
